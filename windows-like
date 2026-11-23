@@ -5,7 +5,7 @@
 #   windows-like                         show every setting
 #   windows-like <setting> [on|off|toggle]
 #   windows-like menu [add|remove]       rows under Appearance > Windows-like
-#   windows-like uninstall               remove the plugin and everything it set up
+#   windows-like uninstall [--yes]       remove the plugin and everything it set up
 #
 # Settings live in ~/.config/omarchy/windows-like.json and are all on unless set
 # to false. The dock reads them as they change. The window settings (title-bar
@@ -21,16 +21,18 @@ SETTINGS="$HOME/.config/omarchy/windows-like.json"
 SHELL_JSON="$HOME/.config/omarchy/shell.json"
 TOGGLE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/toggles/hypr/windows-like.lua"
 MENU="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+# Written by the toggle on each Hyprland config load: on when it loaded hypr/.
+ACTIVE_MARK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/omarchy-windows-like-active"
 MENU_BEGIN="// windows-like:begin"
 MENU_END="// windows-like:end"
 
 # name|json key|label|what it does
 SETTING_ROWS=(
-  "indicators|indicators|Open-App Indicators|A line under each open app in the dock, longer for the app in focus"
-  "click-minimize|clickMinimize|Click to Minimize|Clicking the app in focus in the dock minimizes it"
-  "keep-pointer|keepPointer|Keep Pointer Still|Restoring a window from the dock leaves the pointer where it is"
-  "title-bar|titleBar|Keep Titlebar Visible|A floating window dropped under the top bar slides down so its titlebar can be grabbed"
-  "drag-snap|dragSnap|Drag to Snap|Drop a floating window on the top bar to maximize it, or on a side edge to fill that half"
+  "indicators|indicators|Indicators|A line under each open app in the dock, longer for the app in focus"
+  "click-minimize|clickMinimize|Click Minimize|Clicking the app in focus in the dock minimizes it"
+  "keep-pointer|keepPointer|Keep Pointer|Restoring a window from the dock leaves the pointer where it is"
+  "title-bar|titleBar|Titlebar Snap|A floating window dropped under the top bar slides down so its titlebar can be grabbed"
+  "drag-snap|dragSnap|Drag Snap|Drop a floating window on the top bar to maximize it, or on a side edge to fill that half"
 )
 
 fail() {
@@ -113,12 +115,22 @@ local function active()
   return text:find('"id"%s*:%s*"' .. id:gsub("%p", "%%%0") .. '"') ~= nil
 end
 
-if active() then
+local on = active()
+if on then
   package.path = plugin .. "/hypr/?.lua;" .. package.path
   require("windows-like.setup")({
     title_bar = $(lua_bool titleBar),
     drag_snap = $(lua_bool dragSnap),
   })
+end
+
+-- Tells the plugin whether this load left it running, so enabling it again
+-- knows Hyprland needs a reload.
+local runtime = os.getenv("XDG_RUNTIME_DIR")
+local mark = runtime and io.open(runtime .. "/omarchy-windows-like-active", "w")
+if mark then
+  mark:write(on and "on" or "off")
+  mark:close()
 end
 LUA
 }
@@ -136,7 +148,7 @@ reload_hyprland() {
 cmd_sync() {
   local content
   content=$(toggle_content)
-  if [[ -f $TOGGLE ]] && [[ $(cat "$TOGGLE") == "$content" ]]; then
+  if [[ -f $TOGGLE ]] && [[ $(cat "$TOGGLE") == "$content" ]] && [[ $(cat "$ACTIVE_MARK" 2>/dev/null) == "on" ]]; then
     return 0
   fi
 
@@ -151,6 +163,16 @@ cmd_sync() {
     plugin_enabled && break
     sleep 0.1
   done
+  reload_hyprland
+}
+
+# The plugin runs this as it unloads. Disabled, it is no longer in shell.json
+# once that write lands, and a reload takes its window behaviour out of
+# Hyprland; a shell restart or logout leaves it listed and changes nothing.
+cmd_unloaded() {
+  sleep 1
+  plugin_enabled && return 0
+  [[ -f $TOGGLE ]] || return 0
   reload_hyprland
 }
 
@@ -271,14 +293,14 @@ cmd_menu() {
 
 cmd_uninstall() {
   menu_remove
-  rm -f "$TOGGLE" "$SETTINGS"
+  rm -f "$TOGGLE" "$SETTINGS" "$ACTIVE_MARK"
   # The toggle is gone, so a reload drops the window behaviour; removing the
   # plugin puts Omarchy's own dock back.
   reload_hyprland
   if command -v omarchy-plugin-remove >/dev/null 2>&1; then
-    omarchy-plugin-remove "$PLUGIN_ID"
+    omarchy-plugin-remove "$PLUGIN_ID" "$@"
   else
-    omarchy plugin remove "$PLUGIN_ID"
+    omarchy plugin remove "$PLUGIN_ID" "$@"
   fi
 }
 
@@ -286,10 +308,14 @@ case "${1:-}" in
   "" | status) cmd_status ;;
   -h | --help | help) usage ;;
   sync) cmd_sync ;;
+  unloaded) cmd_unloaded ;;
   menu)
     shift
     cmd_menu "$@"
     ;;
-  uninstall) cmd_uninstall ;;
+  uninstall)
+    shift
+    cmd_uninstall "$@"
+    ;;
   *) cmd_setting "$@" ;;
 esac

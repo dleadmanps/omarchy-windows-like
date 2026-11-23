@@ -62,9 +62,8 @@ Item {
 
   // The window behaviour lives in Hyprland. The windows-like script writes the
   // Hyprland toggle that loads hypr/ from here, and reloads Hyprland only when
-  // that toggle changes, so this is cheap on every start.
+  // that toggle changes, so this is cheap on every start (see onCompleted).
   readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "")).replace(/\/$/, "")
-  Component.onCompleted: Util.execDetached(Util.shellQuote(root.pluginDir + "/windows-like") + " sync")
 
   // The dock's order for the session, as desktop ids, set when the user moves
   // an app: a drag moves it, and keeping it in the dock puts it at the end. An
@@ -375,7 +374,11 @@ Item {
   Component.onCompleted: {
     refresh()
     syncItemModel()
+    Util.execDetached(Util.shellQuote(root.pluginDir + "/windows-like") + " sync")
   }
+  // Disabling the plugin unloads it: the script then reloads Hyprland so the
+  // window behaviour goes with the dock. A shell restart leaves it be.
+  Component.onDestruction: Util.execDetached(Util.shellQuote(root.pluginDir + "/windows-like") + " unloaded")
 
   Process {
     id: modeProc
