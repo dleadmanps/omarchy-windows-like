@@ -1,0 +1,295 @@
+#!/bin/bash
+
+# Settings for the Windows-like plugin (dleadmanps.windows-like).
+#
+#   windows-like                         show every setting
+#   windows-like <setting> [on|off|toggle]
+#   windows-like menu [add|remove]       rows under Appearance > Windows-like
+#   windows-like uninstall               remove the plugin and everything it set up
+#
+# Settings live in ~/.config/omarchy/windows-like.json and are all on unless set
+# to false. The dock reads them as they change. The window settings (title-bar
+# and drag-snap) run in Hyprland, from a toggle this script writes to
+# ~/.local/state/omarchy/toggles/hypr/windows-like.lua.
+
+set -euo pipefail
+
+PLUGIN_ID="dleadmanps.windows-like"
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+SELF="$PLUGIN_DIR/windows-like"
+SETTINGS="$HOME/.config/omarchy/windows-like.json"
+SHELL_JSON="$HOME/.config/omarchy/shell.json"
+TOGGLE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/toggles/hypr/windows-like.lua"
+MENU="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+MENU_BEGIN="// windows-like:begin"
+MENU_END="// windows-like:end"
+
+# name|json key|label|what it does
+SETTING_ROWS=(
+  "indicators|indicators|Open-App Indicators|A line under each open app in the dock, longer for the app in focus"
+  "click-minimize|clickMinimize|Click to Minimize|Clicking the app in focus in the dock minimizes it"
+  "keep-pointer|keepPointer|Keep Pointer Still|Restoring a window from the dock leaves the pointer where it is"
+  "title-bar|titleBar|Keep Titlebar Visible|A floating window dropped under the top bar slides down so its titlebar can be grabbed"
+  "drag-snap|dragSnap|Drag to Snap|Drop a floating window on the top bar to maximize it, or on a side edge to fill that half"
+)
+
+fail() {
+  echo "windows-like: $*" >&2
+  exit 1
+}
+
+usage() {
+  sed -n '3,13p' "$SELF" | sed 's/^# \{0,1\}//'
+  echo
+  echo "Settings:"
+  local row name key label about
+  for row in "${SETTING_ROWS[@]}"; do
+    IFS='|' read -r name key label about <<<"$row"
+    printf '  %-16s %s\n' "$name" "$about"
+  done
+}
+
+setting_key() {
+  local row name key label about
+  for row in "${SETTING_ROWS[@]}"; do
+    IFS='|' read -r name key label about <<<"$row"
+    if [[ $name == "$1" ]]; then
+      echo "$key"
+      return 0
+    fi
+  done
+  return 1
+}
+
+settings_json() {
+  if [[ -s $SETTINGS ]] && jq -e 'type == "object"' "$SETTINGS" >/dev/null 2>&1; then
+    cat "$SETTINGS"
+  else
+    echo '{}'
+  fi
+}
+
+current() {
+  settings_json | jq -r --arg key "$1" 'if .[$key] == false then "off" else "on" end'
+}
+
+write_settings() {
+  mkdir -p "$(dirname "$SETTINGS")"
+  local tmp
+  tmp=$(mktemp "$SETTINGS.XXXXXX")
+  settings_json | jq "$@" >"$tmp"
+  mv "$tmp" "$SETTINGS"
+}
+
+lua_bool() {
+  [[ $(current "$1") == "on" ]] && echo true || echo false
+}
+
+plugin_enabled() {
+  [[ -f $SHELL_JSON ]] && jq -e --arg id "$PLUGIN_ID" 'any(.plugins[]?; (.id? // .) == $id)' "$SHELL_JSON" >/dev/null 2>&1
+}
+
+toggle_content() {
+  cat <<LUA
+-- Written by the Windows-like plugin ($PLUGIN_ID) from
+-- ~/.config/omarchy/windows-like.json; change it with its windows-like script.
+-- It does nothing once the plugin is disabled or removed.
+local plugin = [==[$PLUGIN_DIR]==]
+local id = "$PLUGIN_ID"
+
+local function active()
+  local setup = io.open(plugin .. "/hypr/windows-like/setup.lua")
+  if not setup then
+    return false
+  end
+  setup:close()
+
+  local config = io.open(os.getenv("HOME") .. "/.config/omarchy/shell.json")
+  if not config then
+    return false
+  end
+  local text = config:read("*a") or ""
+  config:close()
+  return text:find('"id"%s*:%s*"' .. id:gsub("%p", "%%%0") .. '"') ~= nil
+end
+
+if active() then
+  package.path = plugin .. "/hypr/?.lua;" .. package.path
+  require("windows-like.setup")({
+    title_bar = $(lua_bool titleBar),
+    drag_snap = $(lua_bool dragSnap),
+  })
+end
+LUA
+}
+
+reload_hyprland() {
+  if command -v omarchy-restart-hyprctl >/dev/null 2>&1; then
+    omarchy-restart-hyprctl >/dev/null 2>&1 || true
+  else
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+}
+
+# Brings the Hyprland toggle in line with the settings, and reloads Hyprland
+# only when it changed. The plugin runs this each time it loads.
+cmd_sync() {
+  local content
+  content=$(toggle_content)
+  if [[ -f $TOGGLE ]] && [[ $(cat "$TOGGLE") == "$content" ]]; then
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$TOGGLE")"
+  printf '%s\n' "$content" >"$TOGGLE.tmp"
+  mv "$TOGGLE.tmp" "$TOGGLE"
+
+  # Enabling writes shell.json as the plugin loads; the toggle only acts once
+  # the plugin is listed there, so give that write a moment to land.
+  local attempt
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    plugin_enabled && break
+    sleep 0.1
+  done
+  reload_hyprland
+}
+
+cmd_status() {
+  local row name key label about
+  for row in "${SETTING_ROWS[@]}"; do
+    IFS='|' read -r name key label about <<<"$row"
+    printf '%-16s %s\n' "$name" "$(current "$key")"
+  done
+  if plugin_enabled; then
+    echo "plugin           enabled"
+  else
+    echo "plugin           disabled (enable with: omarchy plugin enable $PLUGIN_ID)"
+  fi
+}
+
+cmd_setting() {
+  local name="$1" key value
+  shift
+  key=$(setting_key "$name") || fail "unknown setting '$name' (see windows-like --help)"
+
+  if (($# == 0)); then
+    current "$key"
+    return
+  fi
+  (($# == 1)) || fail "$name takes a single value"
+
+  value="$1"
+  if [[ $value == "toggle" ]]; then
+    [[ $(current "$key") == "on" ]] && value=off || value=on
+  fi
+  [[ $value =~ ^(on|off)$ ]] || fail "$name must be on, off, or toggle"
+
+  write_settings --arg key "$key" --argjson value "$([[ $value == on ]] && echo true || echo false)" '.[$key] = $value'
+  echo "$name turned $value"
+
+  case "$name" in
+    title-bar | drag-snap) cmd_sync ;;
+  esac
+}
+
+menu_rows() {
+  local row name key label about quoted
+  quoted=$(printf '%q' "$SELF")
+  echo "  $MENU_BEGIN (added by $SELF menu add; remove with: $SELF menu remove)"
+  printf '  %s,\n' "$(jq -cn '{"icon":"󰖲","label":"Windows-like"}' | sed 's/^/"appearance.windows-like": /')"
+  for row in "${SETTING_ROWS[@]}"; do
+    IFS='|' read -r name key label about <<<"$row"
+    printf '  "appearance.windows-like.%s": %s,\n' "$name" "$(jq -cn \
+      --arg label "$label" \
+      --arg about "$about" \
+      --arg checked "[[ \$($quoted $name) == on ]]" \
+      --arg action "$quoted $name toggle" \
+      '{"icon":"󰖲","label":$label,"description":$about,"checked":$checked,"action":$action}')"
+  done
+  echo "  $MENU_END"
+}
+
+menu_remove() {
+  [[ -f $MENU ]] || return 0
+  grep -qF "$MENU_BEGIN" "$MENU" || return 0
+  local tmp
+  tmp=$(mktemp "$MENU.XXXXXX")
+  awk -v begin="$MENU_BEGIN" -v end="$MENU_END" '
+    index($0, begin) { skip = 1; next }
+    skip && index($0, end) { skip = 0; next }
+    !skip { print }
+  ' "$MENU" >"$tmp"
+  cat "$tmp" >"$MENU"
+  rm -f "$tmp"
+}
+
+menu_add() {
+  menu_remove
+  mkdir -p "$(dirname "$MENU")"
+  if [[ ! -s $MENU ]]; then
+    printf '{\n%s\n}\n' "$(menu_rows)" >"$MENU"
+    return
+  fi
+
+  # Insert before the file's last closing brace, after a comma if the entry
+  # before it has none.
+  local tmp rows
+  tmp=$(mktemp "$MENU.XXXXXX")
+  rows=$(menu_rows)
+  ROWS="$rows" python3 - "$MENU" >"$tmp" <<'PY' || { rm -f "$tmp"; fail "could not add rows to $MENU"; }
+import os, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+end = text.rfind("}")
+if end < 0:
+    sys.exit(1)
+head = text[:end]
+# The last thing before the brace that is not a comment or whitespace.
+code = re.sub(r"//[^\n]*", "", head).rstrip()
+if code and code[-1] not in "{,":
+    head = head.rstrip() + ",\n"
+elif not head.endswith("\n"):
+    head += "\n"
+sys.stdout.write(head + os.environ["ROWS"] + "\n" + text[end:])
+PY
+  cat "$tmp" >"$MENU"
+  rm -f "$tmp"
+}
+
+cmd_menu() {
+  case "${1:-add}" in
+    add)
+      menu_add
+      echo "Added Appearance > Windows-like to the Omarchy menu ($MENU)"
+      ;;
+    remove)
+      menu_remove
+      echo "Removed the Windows-like rows from the Omarchy menu"
+      ;;
+    *) fail "menu takes add or remove" ;;
+  esac
+}
+
+cmd_uninstall() {
+  menu_remove
+  rm -f "$TOGGLE" "$SETTINGS"
+  # The toggle is gone, so a reload drops the window behaviour; removing the
+  # plugin puts Omarchy's own dock back.
+  reload_hyprland
+  if command -v omarchy-plugin-remove >/dev/null 2>&1; then
+    omarchy-plugin-remove "$PLUGIN_ID"
+  else
+    omarchy plugin remove "$PLUGIN_ID"
+  fi
+}
+
+case "${1:-}" in
+  "" | status) cmd_status ;;
+  -h | --help | help) usage ;;
+  sync) cmd_sync ;;
+  menu)
+    shift
+    cmd_menu "$@"
+    ;;
+  uninstall) cmd_uninstall ;;
+  *) cmd_setting "$@" ;;
+esac
