@@ -30,14 +30,15 @@ function pinnedIds(dockConfig, defaultsConfig) {
   return ids
 }
 
-// Only app windows on regular workspaces belong in the dock. Helpers without a
-// visible desktop entry, such as the agent window, and anything parked on a
-// special workspace, such as the scratchpad, stay out of it. A minimized window
-// always belongs, entry or not, since the dock is the only way back to it.
+// Every window on a regular workspace belongs in the dock, as on the Windows
+// taskbar, desktop entry or not: the agent window and the other terminal apps
+// Omarchy opens have none. Anything parked on a special workspace, such as the
+// scratchpad, stays out of it, except a minimized window, since the dock is the
+// only way back to it.
 function isDockWindow(window) {
   if (!window || !window.key) return false
   if (window.minimized === true) return true
-  return window.hasEntry === true && window.workspaceId >= 1
+  return window.workspaceId >= 1
 }
 
 // Minimizing moves a window to this special workspace, and the dock brings it
@@ -71,10 +72,27 @@ function claimingEntryId(appId, entries) {
   return ""
 }
 
+// The terminal app Omarchy's own terminal windows belong to: of the installed
+// terminal emulators, the first one pinned, else the first.
+function terminalEntryId(terminalIds, pinned) {
+  var ids = terminalIds || []
+  for (var i = 0; i < (pinned || []).length; i++) {
+    if (ids.indexOf(pinned[i]) >= 0) return pinned[i]
+  }
+  return ids.length > 0 ? ids[0] : ""
+}
+
+// Omarchy opens its terminal apps, such as the agent window, in the terminal
+// with an org.omarchy. app id. One that no entry claims is still a terminal
+// window, so it joins the terminal's icon rather than getting one of its own.
+function omarchyTerminalId(appId, terminalId) {
+  return String(appId || "").indexOf("org.omarchy.") === 0 ? (terminalId || "") : ""
+}
+
 // Pinned apps come first, in pin order, whether or not they run. Running apps
 // that are not pinned follow in the order their first window appeared. Each
-// window is { key, hasEntry, workspaceId, ... } where key is the desktop id of
-// the entry that claims it.
+// window is { key, workspaceId, ... } where key is the desktop id of the entry
+// that claims it, or its app id if none does.
 function buildItems(pinned, windows) {
   var items = []
   var byKey = {}
@@ -222,6 +240,8 @@ if (typeof module !== "undefined") {
     isDockWindow: isDockWindow,
     isMinimizedWorkspace: isMinimizedWorkspace,
     claimingEntryId: claimingEntryId,
+    terminalEntryId: terminalEntryId,
+    omarchyTerminalId: omarchyTerminalId,
     buildItems: buildItems,
     orderItems: orderItems,
     orderWithKeyAt: orderWithKeyAt,

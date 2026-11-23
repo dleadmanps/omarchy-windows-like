@@ -92,10 +92,22 @@ Item {
     return out
   }
 
+  // The terminal app itself, which Omarchy's own terminal windows are grouped
+  // under: the one pinned to the dock if any is, else the first installed.
+  readonly property string terminalId: {
+    var values = DesktopEntries.applications.values
+    var ids = []
+    for (var i = 0; i < values.length; i++) {
+      var entry = values[i]
+      if (!entry.noDisplay && (entry.categories || []).indexOf("TerminalEmulator") >= 0) ids.push(entry.id)
+    }
+    return DockModel.terminalEntryId(ids, DockModel.pinnedIds(dockConfig, defaultDockConfig))
+  }
+
   function entryForAppId(appId) {
     var entry = DesktopEntries.heuristicLookup(appId)
     if (entry) return entry
-    var id = DockModel.claimingEntryId(appId, root.terminalEntries)
+    var id = DockModel.claimingEntryId(appId, root.terminalEntries) || DockModel.omarchyTerminalId(appId, root.terminalId)
     return id ? DesktopEntries.byId(id) : null
   }
 
@@ -116,7 +128,6 @@ Item {
       var workspace = toplevels[i].workspace
       windows.push({
         key: entry ? entry.id : toplevel.appId,
-        hasEntry: !!entry && !entry.noDisplay,
         workspaceId: workspace ? workspace.id : -1,
         minimized: !!workspace && DockModel.isMinimizedWorkspace(workspace.name),
         address: toplevels[i].address,
