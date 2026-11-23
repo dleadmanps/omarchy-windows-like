@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "dleadmanps.windows-like",
   "name": "Windows-like Windows",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "dleadmanps",
   "license": "MIT",
-  "description": "Windows-style dock and floating windows: open-app indicators, click to minimize, a pointer that stays put, titlebars kept in reach, and drag to maximize or snap to half the screen",
+  "description": "Windows-style dock and floating windows: open-app indicators, window previews, click to minimize, a pointer that stays put, titlebars kept in reach, drag to maximize or snap to a half or quarter, and back, forward and an address bar for web apps",
   "kinds": [
     "service"
   ],

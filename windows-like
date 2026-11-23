@@ -31,8 +31,10 @@ SETTING_ROWS=(
   "indicators|indicators|Indicators|A line under each open app in the dock, longer for the app in focus"
   "click-minimize|clickMinimize|Click Minimize|Clicking the app in focus in the dock minimizes it"
   "keep-pointer|keepPointer|Keep Pointer|Restoring a window from the dock leaves the pointer where it is"
+  "window-previews|windowPreviews|Window Previews|Hovering an open app in the dock shows a preview of each of its windows; click one to switch to it"
+  "web-nav|webNav|Web Navigation|Back, forward and refresh on the titlebar of web apps and browsers, and the current address beside a web app's title; an address typed there opens in a new window"
   "title-bar|titleBar|Titlebar Snap|A floating window dropped under the top bar slides down so its titlebar can be grabbed"
-  "drag-snap|dragSnap|Drag Snap|Drop a floating window on the top bar to maximize it, or on a side edge to fill that half"
+  "drag-snap|dragSnap|Drag Snap|Drop a floating window on the top bar to maximize it, or on a side edge to fill that half, or a quarter near the corners"
 )
 
 fail() {
@@ -121,6 +123,8 @@ if on then
   require("windows-like.setup")({
     title_bar = $(lua_bool titleBar),
     drag_snap = $(lua_bool dragSnap),
+    web_nav = $(lua_bool webNav),
+    plugin_dir = plugin,
   })
 end
 
@@ -210,7 +214,7 @@ cmd_setting() {
   echo "$name turned $value"
 
   case "$name" in
-    title-bar | drag-snap) cmd_sync ;;
+    title-bar | drag-snap | web-nav) cmd_sync ;;
   esac
 }
 

@@ -59,6 +59,10 @@ Item {
   readonly property bool clickMinimize: root.settings.clickMinimize !== false
   // Bringing a window forward leaves the pointer where it is.
   readonly property bool keepPointer: root.settings.keepPointer !== false
+  // Hovering an open app shows a preview of each of its windows.
+  readonly property bool windowPreviews: root.settings.windowPreviews !== false
+  // Back, forward, refresh and an address field on a web app's titlebar.
+  readonly property bool webNav: root.settings.webNav !== false
 
   // The window behaviour lives in Hyprland. The windows-like script writes the
   // Hyprland toggle that loads hypr/ from here, and reloads Hyprland only when
@@ -230,12 +234,18 @@ Item {
     else root.bringForward(item.windows[click.index])
   }
 
-  // Minimizing sends a window to the dock, which brings it back.
+  // Minimizing sends a window to the dock, which brings it back. Like a
+  // restore, it goes without animating, so it disappears where it is rather
+  // than sliding off toward the hidden workspace.
   function minimize(window) {
     var address = String(window.address || "")
     if (!address) return
     if (address.indexOf("0x") !== 0) address = "0x" + address
-    Util.execDetached("omarchy-hyprland-window-minimize " + Util.shellQuote(address))
+    var target = "window = \"address:" + address + "\""
+    var noAnim = function(value) {
+      return "hyprctl dispatch " + Util.shellQuote("hl.dsp.window.set_prop({ prop = \"no_anim\", value = \"" + value + "\", " + target + " })")
+    }
+    Util.execDetached(noAnim("1") + "; omarchy-hyprland-window-minimize " + Util.shellQuote(address) + "; sleep 0.4; " + noAnim("unset"))
   }
 
   // A window the dock brings forward lands on top of the others, focused; a
@@ -433,6 +443,9 @@ Item {
 
   // Where a floating window dragged to the top bar or a screen edge will land.
   SnapPreview {}
+
+  // Navigation on the titlebar of the web app in focus.
+  WebNav { active: root.webNav }
 
   // An app dragged out of the app grid: the grid holds the pointer and
   // reports where it is, and the dock on that screen shows where it would land.

@@ -13,8 +13,19 @@ behave more like Windows:
   the top bar (or off the top of the screen) slides down so you can grab it
   again. New windows that open too tall shrink to fit.
 - **Drag to snap**: drop a floating window with the pointer on the top bar to
-  maximize it, or against the left or right screen edge to fill that half. A
-  preview shows where it will land while you drag.
+  maximize it, or against the left or right screen edge to fill that half, or
+  that quarter if the pointer is in the top or bottom quarter of the edge. A
+  maximized window moves over to the other half to make room. A preview shows
+  where the window will land while you drag.
+- **Window previews**: hover an app in the dock to see a live preview of each
+  of its open windows. Click a preview to bring that window to the front, or
+  middle-click it to close it.
+- **Web app navigation**: web apps (sites opened as apps, such as GitHub) get
+  back, forward and refresh buttons on their titlebar, and the page's address
+  beside the title. Click the address to copy it, or type a new one to open it
+  in a new window.
+- **Minimize in place**: minimizing from the dock makes the window disappear
+  where it is, instead of sliding away.
 
 ![Open-app indicators in the dock](preview.png)
 
@@ -75,11 +86,13 @@ cd ~/.config/omarchy/plugins/dleadmanps.windows-like
 | `click-minimize` | Clicking the focused app's dock icon minimizes it                 |
 | `keep-pointer`   | Raising a window from the dock leaves the pointer where it is     |
 | `title-bar`      | Floating windows can't be dropped with their titlebar out of reach |
-| `drag-snap`      | Drop on the top bar to maximize, on a side edge to snap to half   |
+| `drag-snap`      | Drop on the top bar to maximize, on a side edge to snap to a half or quarter |
+| `window-previews` | Hovering a dock icon shows previews of that app's windows        |
+| `web-nav`        | Back, forward, refresh and the address on web app titlebars       |
 
 Settings are kept in `~/.config/omarchy/windows-like.json`. The dock picks up
-changes right away. `title-bar` and `drag-snap` run inside Hyprland, so changing
-them reloads Hyprland. The dock's own settings (position, auto-hide, pins) still
+changes right away. `title-bar`, `drag-snap` and `web-nav` run inside Hyprland,
+so changing them reloads Hyprland. The dock's own settings (position, auto-hide, pins) still
 work as before through `omarchy dock`.
 
 ## Update
@@ -111,6 +124,11 @@ once the plugin is gone, and you can delete it.
   `omarchy.dock`, so enabling it switches off the built-in dock, and anything
   that talks to `omarchy.dock` (such as `omarchy dock`) reaches this one.
 - `SnapPreview.qml` draws the box that shows where a dragged window will land.
+- `WebNav.qml` draws the address field on a web app's titlebar. `web-url` reads
+  the page's address from the browser's session file, and `web-nav` runs the
+  titlebar's back, forward and refresh buttons. Pressing a web app's titlebar
+  reaches the address field's layer, so `hypr/windows-like/web-nav.lua` drags
+  the window from there (and maximizes it on a double click).
 - `hypr/windows-like/` is the Hyprland Lua that watches floating windows being
   dropped (`floating-bounds.lua`) and the tags it leaves for the dock
   (`floating-marks.lua`). The plugin loads it through a file in Omarchy's
@@ -140,6 +158,9 @@ Drag to maximize:
 - The dock is a copy of Omarchy 4.5's. If a later Omarchy release changes its
   dock, you'll keep this version until the plugin is updated. If these changes
   are merged into Omarchy, remove the plugin and use the built-in settings.
+- The web app address is the one the browser last saved, which can lag a few
+  seconds behind the page. Typing a new address opens a new window, as the
+  browser takes no address from outside for an app window.
 - Hyprland allows only one maximized window per workspace. When you maximize a
   second one, the first keeps its full size behind it (and the dock stays hidden
   for it), then goes back to its own size once you move it.

@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# The address a browser web app window is on, for the address field on its
+# titlebar (WebNav.qml).
+#
+#   web-url <window class> <window title>
+#
+# A web app is a browser window opened with --app. The browser keeps what its
+# app windows are showing in the profile's Sessions/Apps_* file, a log of
+# session commands it appends to a few seconds after each page change. The tab
+# whose current page has the window's title is the one; its address is printed,
+# or nothing if none matches.
+
+import glob
+import os
+import struct
+import sys
+
+# Session commands, from the browser's session_service_commands.cc.
+UPDATE_TAB_NAVIGATION = 6
+SET_SELECTED_NAVIGATION_INDEX = 7
+
+# Config directories, under ~/.config, of the browsers whose app windows carry
+# each class prefix.
+BROWSER_DIRS = {
+    "chrome": ["google-chrome", "chromium", "google-chrome-beta", "google-chrome-unstable"],
+    "chromium": ["chromium"],
+    "brave": ["BraveSoftware/Brave-Browser"],
+    "msedge": ["microsoft-edge"],
+    "vivaldi": ["vivaldi"],
+    "opera": ["opera"],
+    "helium": ["net.imput.helium"],
+}
+
+
+def session_file(window_class):
+    prefix = window_class.split("-", 1)[0]
+    # The profile is the last part of the class, with spaces as underscores.
+    profile = window_class.rsplit("-", 1)[-1].replace("_", " ") if "__-" in window_class else "Default"
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    files = []
+    for name in BROWSER_DIRS.get(prefix, []):
+        files += glob.glob(os.path.join(config, name, profile, "Sessions", "Apps_*"))
+    return max(files, key=os.path.getmtime) if files else None
+
+
+def commands(data):
+    if data[:4] != b"SNSS":
+        return
+    offset = 8
+    while offset + 2 <= len(data):
+        (size,) = struct.unpack_from("<H", data, offset)
+        offset += 2
+        if size == 0 or offset + size > len(data):
+            return
+        yield data[offset], data[offset + 1 : offset + size]
+        offset += size
+
+
+def navigation(payload):
+    # A pickle: its size, then tab id, index, URL (UTF-8, padded to 4) and title
+    # (UTF-16, padded to 4).
+    offset = 4
+    tab, index = struct.unpack_from("<ii", payload, offset)
+    offset += 8
+    (length,) = struct.unpack_from("<i", payload, offset)
+    offset += 4
+    url = payload[offset : offset + length].decode("utf-8", "replace")
+    offset += (length + 3) & ~3
+    (length,) = struct.unpack_from("<i", payload, offset)
+    offset += 4
+    title = payload[offset : offset + 2 * length].decode("utf-16-le", "replace")
+    return tab, index, url, title
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: web-url <window class> <window title>")
+    window_class, title = sys.argv[1], sys.argv[2]
+    path = session_file(window_class)
+    if not path:
+        return
+    with open(path, "rb") as file:
+        data = file.read()
+
+    pages = {}
+    selected = {}
+    updated = {}
+    for order, (command, payload) in enumerate(commands(data)):
+        try:
+            if command == UPDATE_TAB_NAVIGATION:
+                tab, index, url, page_title = navigation(payload)
+                pages[(tab, index)] = (url, page_title)
+                updated[tab] = order
+            elif command == SET_SELECTED_NAVIGATION_INDEX and len(payload) >= 8:
+                tab, index = struct.unpack_from("<ii", payload, 0)
+                selected[tab] = index
+                updated[tab] = order
+        except struct.error:
+            continue
+
+    best = None
+    for tab, order in updated.items():
+        page = pages.get((tab, selected.get(tab, -1)))
+        if page is None:
+            indexes = [index for (other, index) in pages if other == tab]
+            page = pages[(tab, max(indexes))] if indexes else None
+        if page and page[1] == title and (best is None or order > best[0]):
+            best = (order, page[0])
+
+    # A page whose title changed after it was saved still has its address in
+    # the log under the new title, if under no tab's current page.
+    if best is None:
+        for (tab, index), (url, page_title) in pages.items():
+            if page_title == title:
+                best = (updated.get(tab, 0), url)
+
+    if best:
+        print(best[1])
+
+
+if __name__ == "__main__":
+    main()

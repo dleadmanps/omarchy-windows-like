@@ -48,7 +48,7 @@ PanelWindow {
   readonly property bool autohide: !!dock && (dock.autohide || fullscreenMode === 1)
   property bool revealed: false
   readonly property bool menuOpen: menuItem !== null || settingsMenu
-  readonly property bool tucked: autohide && !(revealed || menuOpen || dragging || insertIndex >= 0)
+  readonly property bool tucked: autohide && !(revealed || menuOpen || dragging || insertIndex >= 0 || previewShown)
   readonly property bool contentShown: shown && !tucked
 
   readonly property int gap: Style.spacing.xs
@@ -65,9 +65,16 @@ PanelWindow {
   readonly property int openMarkThickness: Math.max(2, Style.space(2))
   readonly property int openMarkLength: Math.round(iconSize * 0.18)
   readonly property int focusedMarkLength: Math.round(iconSize * 0.45)
-  // Room inward of the dock for its menus: the tallest, the apps button's,
-  // has five rows.
-  readonly property int popupRoom: Style.spacing.popupRowHeight * 5 + Style.spacing.sm * 2 + Style.normalBorderWidth * 2 + gap * 2
+  // Room inward of the dock for its menus, the tallest of which, the apps
+  // button's, has five rows, and for the window previews.
+  readonly property int popupRoom: Math.max(Style.spacing.popupRowHeight * 5 + Style.spacing.sm * 2 + Style.normalBorderWidth * 2 + gap * 2,
+    (vertical ? previewCardWidth : previewCardHeight) + Style.spacing.sm * 2 + Style.normalBorderWidth * 2 + gap * 2)
+  // Each window preview is a card with the window's title over a thumbnail
+  // of it, as on the Windows taskbar.
+  readonly property int previewThumbWidth: Math.round(200 * Style.fontScale)
+  readonly property int previewThumbHeight: Math.round(124 * Style.fontScale)
+  readonly property int previewCardWidth: previewThumbWidth + Style.spacing.sm * 2
+  readonly property int previewCardHeight: Style.spacing.popupRowHeight + previewThumbHeight + Style.spacing.sm * 2
   // Icons pop away from the screen edge.
   readonly property int popOrigin: position === "top" ? Item.Top
     : position === "left" ? Item.Left
@@ -142,15 +149,85 @@ PanelWindow {
   // The apps button's menu: where the dock sits and whether it hides.
   property bool settingsMenu: false
 
+  // The app whose windows are previewed. Hovering an app with a window open
+  // shows them after a moment, and they stay while the pointer is on the app
+  // or the previews; moving to another open app swaps them at once.
+  property Item previewSlot: null
+  property Item previewCandidate: null
+  // A click on the app hides its previews until the pointer leaves it.
+  property Item previewMuted: null
+  readonly property bool previewShown: !!previewSlot && previewSlot.windowCount > 0 && contentShown
+    && !menuOpen && !dragging && insertIndex < 0
+
+  function previewable(slot) {
+    return !!slot && !!window.dock && window.dock.windowPreviews && slot.windowCount > 0
+      && slot !== window.previewMuted && !window.menuOpen && !window.dragging && window.insertIndex < 0
+  }
+
+  function slotHovered(slot) {
+    if (!window.previewable(slot)) {
+      window.previewCandidate = null
+      previewOpenTimer.stop()
+      if (window.previewSlot && window.previewSlot !== slot) window.closePreview()
+      return
+    }
+    previewCloseTimer.stop()
+    if (window.previewSlot) {
+      window.previewSlot = slot
+      return
+    }
+    window.previewCandidate = slot
+    previewOpenTimer.restart()
+  }
+
+  function slotLeft(slot) {
+    if (window.previewMuted === slot) window.previewMuted = null
+    if (window.previewCandidate === slot) {
+      window.previewCandidate = null
+      previewOpenTimer.stop()
+    }
+    if (window.previewSlot === slot) previewCloseTimer.restart()
+  }
+
+  function closePreview() {
+    previewOpenTimer.stop()
+    previewCloseTimer.stop()
+    window.previewCandidate = null
+    window.previewSlot = null
+    if (window.autohide) hideTimer.restart()
+  }
+
+  Timer {
+    id: previewOpenTimer
+    interval: 400
+    onTriggered: {
+      var slot = window.previewCandidate
+      window.previewCandidate = null
+      if (slot && slot.hovered && window.previewable(slot)) window.previewSlot = slot
+    }
+  }
+
+  // Long enough to cross the gap between the app and its previews.
+  Timer {
+    id: previewCloseTimer
+    interval: 250
+    onTriggered: {
+      if (previewHover.hovered || (window.previewSlot && window.previewSlot.hovered)) return
+      window.closePreview()
+    }
+  }
+
   onWorkspaceIdChanged: if (dock) dock.readMode(workspaceId)
   onShownChanged: {
     if (shown) return
     closeMenu()
+    closePreview()
     window.revealed = false
   }
   Component.onCompleted: if (dock) dock.readMode(workspaceId)
 
   function openMenu(item, slot) {
+    window.closePreview()
     window.settingsMenu = false
     window.menuItem = item
     window.menuSlot = slot
@@ -224,6 +301,7 @@ PanelWindow {
 
     Region { item: window.shown && window.autohide ? edgeTrigger : null }
     Region { item: menu.visible ? menu : null }
+    Region { item: preview.visible ? preview : null }
   }
 
   onAutohideChanged: window.revealed = false
@@ -233,7 +311,7 @@ PanelWindow {
     // Long enough to cross a gap between the edge and the icons, no longer.
     interval: 150
     onTriggered: {
-      if (!bodyHover.hovered && !edgeHover.hovered && !window.menuOpen && !window.dragging) window.revealed = false
+      if (!bodyHover.hovered && !edgeHover.hovered && !previewHover.hovered && !window.menuOpen && !window.dragging) window.revealed = false
     }
   }
 
@@ -429,6 +507,13 @@ PanelWindow {
     readonly property int windowCount: modelData ? modelData.windows.length : 0
     property real pulse: 1
 
+    onHoveredChanged: {
+      if (hovered) window.slotHovered(appSlot)
+      else window.slotLeft(appSlot)
+    }
+    // A window opening under the pointer brings up the previews.
+    onWindowCountChanged: if (hovered) window.slotHovered(appSlot)
+
     // Slots between where the dragged app was and where it would land step
     // aside to make room; the dragged one follows the pointer.
     readonly property real shift: window.insertIndex >= 0 ? (index >= window.insertIndex ? 1 : -1) * window.slotSize / 2
@@ -457,6 +542,8 @@ PanelWindow {
 
     mouse.onPressed: function(event) {
       appSlot.dragged = false
+      window.previewMuted = appSlot
+      window.closePreview()
       if (event.button === Qt.LeftButton) appSlot.pressPoint = appSlot.bodyPoint(event)
     }
 
@@ -570,6 +657,177 @@ PanelWindow {
 
       NumberAnimation { target: appSlot; property: "pulse"; from: 1; to: window.idleOpacity; duration: Style.duration(500); easing.type: Easing.InOutSine }
       NumberAnimation { target: appSlot; property: "pulse"; to: 1; duration: Style.duration(500); easing.type: Easing.InOutSine }
+    }
+  }
+
+  // The previews of the hovered app's windows, in a row inward of the dock,
+  // or a column beside a side dock. Each shows the window live; a minimized
+  // window, which has nothing on screen to show, gets the app's icon.
+  BorderSurface {
+    id: preview
+
+    readonly property var item: window.previewShown && window.previewSlot ? window.previewSlot.modelData : null
+    readonly property var windows: item ? item.windows : []
+
+    visible: !!item && windows.length > 0
+    width: previewGrid.implicitWidth + contentLeftInset + contentRightInset
+    height: previewGrid.implicitHeight + contentTopInset + contentBottomInset
+    x: window.popupX(window.previewSlot, preview)
+    y: window.popupY(window.previewSlot, preview)
+    radius: Style.cornerRadius
+    color: Commons.Color.popups.background
+    borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Style.normalBorderWidth)
+    padding: Style.spacing.sm
+
+    HoverHandler {
+      id: previewHover
+      onHoveredChanged: {
+        if (hovered) previewCloseTimer.stop()
+        else previewCloseTimer.restart()
+      }
+    }
+
+    Grid {
+      id: previewGrid
+      x: preview.contentLeftInset
+      y: preview.contentTopInset
+      columns: window.vertical ? 1 : Math.max(1, preview.windows.length)
+      spacing: Style.spacing.xs
+
+      Repeater {
+        model: preview.windows
+
+        delegate: PreviewCard {}
+      }
+    }
+  }
+
+  component PreviewCard: Rectangle {
+    id: card
+
+    required property var modelData
+    readonly property var toplevel: modelData ? modelData.toplevel : null
+    readonly property bool focused: !!toplevel && !modelData.minimized && toplevel.activated
+
+    width: window.previewCardWidth
+    height: window.previewCardHeight
+    radius: Style.cornerRadius
+    color: cardMouse.containsMouse ? Style.hoverFill : "transparent"
+
+    MouseArea {
+      id: cardMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+      onClicked: function(event) {
+        var target = card.modelData
+        // A middle click closes the window, as on Windows.
+        if (event.button === Qt.MiddleButton) {
+          if (card.toplevel) card.toplevel.close()
+          return
+        }
+        // Brought forward before the previews close: closing them destroys
+        // this card, and the rest of the handler with it.
+        var dock = window.dock
+        if (dock && target) dock.bringForward(target)
+        window.closePreview()
+      }
+    }
+
+    Item {
+      id: titleRow
+      x: Style.spacing.sm
+      y: Style.spacing.sm
+      width: card.width - Style.spacing.sm * 2
+      height: Style.spacing.popupRowHeight
+
+      Image {
+        id: titleIcon
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.round(Style.font.body * 1.4)
+        height: width
+        sourceSize: Qt.size(width * 2, height * 2)
+        source: window.dock && preview.item ? window.dock.iconFor(preview.item) : ""
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        smooth: true
+        mipmap: true
+      }
+
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: titleIcon.right
+        anchors.leftMargin: Style.spacing.xs
+        anchors.right: closeButton.left
+        anchors.rightMargin: Style.spacing.xs
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        text: card.toplevel ? (card.toplevel.title || card.toplevel.appId || "") : ""
+        color: card.focused ? Commons.Color.accent : Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+      }
+
+      // Shown while the card is hovered, as on Windows.
+      Rectangle {
+        id: closeButton
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        width: Math.round(Style.spacing.popupRowHeight * 0.8)
+        height: width
+        radius: Style.cornerRadius
+        visible: cardMouse.containsMouse || closeMouse.containsMouse
+        color: closeMouse.containsMouse ? Style.hoverFill : "transparent"
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "✕"
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+
+        MouseArea {
+          id: closeMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: if (card.toplevel) card.toplevel.close()
+        }
+      }
+    }
+
+    Item {
+      x: Style.spacing.sm
+      y: titleRow.y + titleRow.height
+      width: window.previewThumbWidth
+      height: window.previewThumbHeight
+      clip: true
+
+      // Captured only while the previews show.
+      ScreencopyView {
+        id: thumb
+        anchors.centerIn: parent
+        captureSource: preview.visible && card.toplevel && !card.modelData.minimized ? card.toplevel : null
+        live: preview.visible
+        constraintSize: Qt.size(parent.width, parent.height)
+      }
+
+      Image {
+        anchors.centerIn: parent
+        visible: !thumb.hasContent
+        width: window.iconSize
+        height: window.iconSize
+        sourceSize: Qt.size(width * 2, height * 2)
+        source: titleIcon.source
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        smooth: true
+        mipmap: true
+        opacity: window.idleOpacity
+      }
     }
   }
 

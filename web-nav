@@ -1,0 +1,46 @@
+#!/bin/bash
+
+# Runs a titlebar navigation button (hypr/windows-like/web-nav.lua) on the
+# window it was clicked on: back, forward or refresh, as the browser's own keys.
+# The buttons are on every titlebar; only web apps and browsers are acted on.
+#
+#   web-nav <window address> back|forward|refresh
+
+set -euo pipefail
+
+address=${1:-}
+action=${2:-}
+[[ -n $address ]] || exit 0
+[[ $address == 0x* ]] || address="0x$address"
+
+case $action in
+back) mods=ALT key=left ;;
+forward) mods=ALT key=right ;;
+refresh) mods=CTRL key=r ;;
+*) exit 0 ;;
+esac
+
+class=$(hyprctl clients -j | jq -r --arg address "$address" 'first(.[] | select(.address == $address) | .class) // empty')
+
+# Web apps (chrome-<site>-<profile>) and the browsers themselves.
+web_app='^(chrome|chromium|brave|msedge|vivaldi|opera|helium)-.+__.*-[^-]+$'
+browser='^(google-chrome.*|chromium|brave-browser.*|microsoft-edge.*|vivaldi.*|opera.*|helium.*|firefox.*|librewolf|zen.*|org\.mozilla\.firefox)$'
+[[ $class =~ $web_app || ${class,,} =~ $browser ]] || exit 0
+
+# The keys go to the window in focus, so the clicked window is focused first,
+# with the pointer left where it is; pressed and released apart, as Omarchy's
+# clipboard keys are.
+hyprctl eval "$(
+  cat <<LUA
+local saved = hl.get_config("cursor.no_warps")
+hl.config({ cursor = { no_warps = true } })
+hl.dispatch(hl.dsp.focus({ window = "address:$address" }))
+hl.timer(function()
+  hl.config({ cursor = { no_warps = saved } })
+  hl.dispatch(hl.dsp.send_key_state({ mods = "$mods", key = "$key", state = "down" }))
+  hl.timer(function()
+    hl.dispatch(hl.dsp.send_key_state({ mods = "$mods", key = "$key", state = "up" }))
+  end, { timeout = 50, type = "oneshot" })
+end, { timeout = 20, type = "oneshot" })
+LUA
+)" >/dev/null

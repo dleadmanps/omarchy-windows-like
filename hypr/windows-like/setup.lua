@@ -17,6 +17,11 @@ return function(settings)
   bounds.keep_title_bar = settings.title_bar == true
   bounds.drop_maximize = settings.drag_snap == true
 
+  -- Back, forward and refresh on the titlebar, for web apps and browsers.
+  if settings.web_nav and settings.plugin_dir then
+    require("windows-like.web-nav").setup(settings.plugin_dir, bounds)
+  end
+
   -- Marks for the dock are only taken off by floating-bounds as a window is
   -- moved, so with drag-snap off they are cleared on every load.
   if not bounds.drop_maximize then

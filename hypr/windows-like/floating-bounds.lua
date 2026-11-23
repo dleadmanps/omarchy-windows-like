@@ -4,7 +4,9 @@
 -- alone, so a window can still sit under the dock or partly off screen. And as
 -- on Windows, one dropped with the pointer on the top bar, or in the top few
 -- pixels of a screen without one, maximizes, and one dropped with the pointer
--- against the left or right edge of a screen fills that half of it.
+-- against the left or right edge of a screen fills that half of it, or that
+-- quarter with the pointer in the top or bottom quarter of the edge. A window
+-- maximized there makes room, moving to the other half.
 --
 -- Both start off here: hypr/windows-like/setup.lua loads this and switches
 -- each on as ~/.config/omarchy/windows-like.json says (title-bar, drag-snap).
@@ -29,6 +31,10 @@ local BEHIND_TAG = require("windows-like.floating-marks").behind
 -- The size a window kept at full size behind a maximized one had before, by
 -- address, for when it is maximized and restored itself.
 local own_sizes = {}
+
+-- The box each maximized window on a floating workspace has, by address (see
+-- track_maximized below).
+local maximized_boxes = {}
 
 -- A tag a window rule adds is reported with a trailing "*".
 local function tagged(window, name)
@@ -176,21 +182,51 @@ end
 -- window to that half.
 local SIDE_MARGIN = 12
 
+-- The share of an edge, from its top and from its bottom, that snaps to a
+-- quarter rather than a half.
+local CORNER_SHARE = 0.25
+
+-- The snap zones against each side: the half, and its top and bottom quarters.
+local function side_of(zone)
+  return zone and zone:match("left$") or zone and zone:match("right$")
+end
+
 -- What a window fills in each snap zone, frame included, against its screen:
--- all that the bars leave of it to maximize, or its left or right half.
+-- all that the bars leave of it to maximize, its left or right half, or one
+-- of their quarters ("top-left", "bottom-right" and so on).
 local function snap_frame(monitor, zone)
   local _, _, width, height = logical_box(monitor)
   local reserved = monitor.reserved or {}
   local left, top = reserved.left or 0, reserved.top or 0
   local box = { x = left, y = top, width = width - left - (reserved.right or 0), height = height - top - (reserved.bottom or 0) }
-  if zone == "left" then
+  local side = side_of(zone)
+  if side == "left" then
     box.width = math.floor(box.width / 2)
-  elseif zone == "right" then
+  elseif side == "right" then
     local half = math.floor(box.width / 2)
     box.x, box.width = box.x + half, box.width - half
   end
+  if zone and zone:match("^top%-") then
+    box.height = math.floor(box.height / 2)
+  elseif zone and zone:match("^bottom%-") then
+    local half = math.floor(box.height / 2)
+    box.y, box.height = box.y + half, box.height - half
+  end
 
   return box
+end
+
+-- The half or quarter against a side, by where on that screen's edge the
+-- pointer is.
+local function edge_zone(monitor, side, y)
+  local _, my, _, height = logical_box(monitor)
+  local along = (y - my) / height
+  if along < CORNER_SHARE then
+    return "top-" .. side
+  elseif along >= 1 - CORNER_SHARE then
+    return "bottom-" .. side
+  end
+  return side
 end
 
 -- The screen that continues from this one across its left or right side, at
@@ -225,8 +261,10 @@ end
 
 -- Where a drop would land, as a zone and the screen it is on: "maximize" on
 -- the top bar of the screen the window belongs to, or "left" or "right"
--- against an edge; nil to keep the window's size. A window dropped only partly
--- under the bar, with the pointer below it, keeps its size.
+-- against an edge, "top-left" and the like in the top or bottom quarter of
+-- one (the corners of the top bar included); nil to keep the window's size. A
+-- window dropped only partly under the bar, with the pointer below it, keeps
+-- its size.
 --
 -- Where two screens meet, the pointer crosses the margins on both sides of the
 -- edge before it is through, so both belong to the screen it came from: a
@@ -240,24 +278,21 @@ local function snap_target(window, cursor, home)
     return nil
   end
 
-  if cursor.y < math.max(top_edge(monitor), monitor.y + 8) then
-    if window.monitor and monitor.id == window.monitor.id then
+  local side = side_at(monitor, cursor)
+  if not side then
+    if cursor.y < math.max(top_edge(monitor), monitor.y + 8) and window.monitor and monitor.id == window.monitor.id then
       return "maximize", monitor
     end
     return nil
   end
 
-  local side = side_at(monitor, cursor)
-  if not side then
-    return nil
-  end
-
   local beyond = screen_beyond(monitor, side, cursor.y)
   if beyond and home == beyond.id then
-    return side == "left" and "right" or "left", beyond
+    local other = side == "left" and "right" or "left"
+    return edge_zone(beyond, other, cursor.y), beyond
   end
 
-  return side, monitor
+  return edge_zone(monitor, side, cursor.y), monitor
 end
 
 -- The screen the pointer is on, unless it is in the margins of an edge shared
@@ -276,8 +311,57 @@ local function home_at(cursor)
   return monitor.id
 end
 
--- Snaps a window to a half: its frame fills the box, titlebar and border
--- inside it.
+-- Puts a window's frame in a snap zone's box, titlebar and border inside it,
+-- marks it snapped, and answers the window's own box there.
+local function fill_zone(window, monitor, zone)
+  local frame = snap_frame(monitor, zone)
+  local border = hl.get_config("general.border_size") or 0
+  local bar = titlebar_height(window)
+  local box = {
+    x = math.floor(monitor.x + frame.x + border),
+    y = math.floor(monitor.y + frame.y + bar + border),
+    width = math.floor(frame.width - 2 * border),
+    height = math.floor(frame.height - bar - 2 * border),
+  }
+  hl.dispatch(hl.dsp.window.resize({ x = box.width, y = box.height, relative = false, window = window }))
+  hl.dispatch(hl.dsp.window.move({ x = box.x, y = box.y, relative = false, window = window }))
+  if not tagged(window, SNAPPED_TAG) then
+    set_snapped(window, true)
+  end
+  keep_snapped(window)
+  return box
+end
+
+-- As on Windows, a window snapped beside one that fills the screen, maximized
+-- or kept at full size behind a maximized one, shares the screen with it: that
+-- window takes the other half.
+local function make_room(window, monitor, zone)
+  local workspace = monitor.active_workspace
+  if not workspace then
+    return
+  end
+
+  local other_side = side_of(zone) == "left" and "right" or "left"
+  for _, other in ipairs(hl.get_workspace_windows(tostring(workspace.id)) or {}) do
+    local maximized = (other.fullscreen or 0) == 1
+    if other.address ~= window.address and tagged(other, FLOATING_TAG)
+      and (maximized or tagged(other, BEHIND_TAG)) then
+      -- Forgotten first, so leaving the maximized state does not put it back
+      -- at the size it had before (track_maximized).
+      maximized_boxes[other.address] = nil
+      own_sizes[other.address] = nil
+      if maximized then
+        hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", window = other }))
+      end
+      if tagged(other, BEHIND_TAG) then
+        set_behind(other, false)
+      end
+      fill_zone(other, monitor, other_side)
+    end
+  end
+end
+
+-- Snaps a window to a half or a quarter.
 local function snap_to_half(window, monitor, zone)
   -- Hyprland puts a dropped window on the screen most of it covers, which
   -- need not be the one it snaps on.
@@ -286,19 +370,11 @@ local function snap_to_half(window, monitor, zone)
     hl.dispatch(hl.dsp.window.move({ workspace = tostring(workspace.id), follow = false, window = window }))
   end
 
-  local frame = snap_frame(monitor, zone)
-  local border = hl.get_config("general.border_size") or 0
-  local bar = titlebar_height(window)
-  local x = math.floor(monitor.x + frame.x + border)
-  local y = math.floor(monitor.y + frame.y + bar + border)
-  hl.dispatch(hl.dsp.window.resize({ x = math.floor(frame.width - 2 * border), y = math.floor(frame.height - bar - 2 * border), relative = false, window = window }))
-  hl.dispatch(hl.dsp.window.move({ x = x, y = y, relative = false, window = window }))
-  snapped_box = { x = x, y = y, width = math.floor(frame.width - 2 * border), height = math.floor(frame.height - bar - 2 * border) }
-  if not tagged(window, SNAPPED_TAG) then
-    set_snapped(window, true)
-  end
-  keep_snapped(window)
-  return y
+  make_room(window, monitor, zone)
+  snapped_box = fill_zone(window, monitor, zone)
+  -- Kept above the window that made room.
+  hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = window }))
+  return snapped_box.y
 end
 
 local function settle(window, cursor, home)
@@ -562,9 +638,6 @@ end)
 -- the size it had before is kept for when it is maximized and restored again.
 -- A window un-maximized by Omarchy because another one opened is not covered,
 -- as nothing is maximized over it then.
-local maximized_boxes = {}
-
-
 local function place(window, box)
   hl.dispatch(hl.dsp.window.resize({ x = math.floor(box.width), y = math.floor(box.height), relative = false, window = window }))
   hl.dispatch(hl.dsp.window.move({ x = math.floor(box.x), y = math.floor(box.y), relative = false, window = window }))
@@ -616,6 +689,108 @@ local function track_maximized(workspace_id)
   end
 end
 
+-- Omarchy brings a maximized window back to its own size when another window
+-- opens on its workspace, so the two can share it. A window the same app
+-- opens, such as one of the menus and tooltips Steam opens as windows of their
+-- own, is part of it rather than another window to share with, so the app is
+-- maximized again at once. Read as the window opens, before the fullscreen
+-- event clears the record of what was maximized.
+--
+-- Better still, it is not brought back to its own size at all: Steam opens a
+-- window for each hover popup, and a round trip through its own size on every
+-- one flickers. Omarchy asks for the un-maximize as the new window opens, so a
+-- request to un-maximize a window while one of the same app's windows is
+-- opening becomes a request to keep it maximized. Every other request goes
+-- through. Handlers for the same event can run in either order, so a window
+-- counts as opening until this file's open handler has seen it, and for that
+-- event after.
+local seen = {}
+local opening = {}
+for _, window in ipairs(hl.get_windows() or {}) do
+  seen[window.address] = true
+end
+
+local function same_app_opening(window)
+  -- Hyprland hands windows over as userdata; an address string is left be.
+  local kind = type(window)
+  if (kind ~= "table" and kind ~= "userdata") or not window.class or window.class == "" then
+    return false
+  end
+  local id = window.workspace and window.workspace.id
+  if not id then
+    return false
+  end
+  for _, other in ipairs(hl.get_workspace_windows(tostring(id)) or {}) do
+    if other.address ~= window.address and other.class == window.class
+      and (not seen[other.address] or opening[other.address]) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Kept across config reloads, so a reload does not wrap the wrapper.
+local window_dsp = hl.dsp.window
+local fullscreen = window_dsp._windows_like_fullscreen or window_dsp.fullscreen
+window_dsp._windows_like_fullscreen = fullscreen
+window_dsp.fullscreen = function(args)
+  if type(args) == "table" and args.mode == "maximized" and args.action == "unset" and same_app_opening(args.window) then
+    return fullscreen({ mode = "maximized", action = "set", window = args.window })
+  end
+  return fullscreen(args)
+end
+
+hl.on("window.open", function(opened)
+  if opened and opened.address then
+    seen[opened.address] = true
+    opening[opened.address] = true
+    hl.timer(function()
+      opening[opened.address] = nil
+    end, { timeout = 1, type = "oneshot" })
+  end
+
+  local workspace_id = opened and opened.workspace and opened.workspace.id
+  local class = opened and opened.class
+  if not workspace_id or workspace_id < 1 or not class or class == "" then
+    return
+  end
+
+  local again = {}
+  for _, window in ipairs(hl.get_workspace_windows(tostring(workspace_id)) or {}) do
+    if window.address ~= opened.address and window.class == class and maximized_boxes[window.address] then
+      table.insert(again, window.address)
+    end
+  end
+  if #again == 0 then
+    return
+  end
+
+  hl.timer(function()
+    local restored = false
+    for _, address in ipairs(again) do
+      local window = hl.get_window("address:" .. address)
+      if window and (window.fullscreen or 0) == 0 then
+        hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "set", window = window }))
+        restored = true
+      end
+    end
+
+    -- Maximizing focuses the app's main window, which would close a menu the
+    -- moment it opened, so the new window is given focus back and kept on top,
+    -- with the pointer left where it is.
+    local still = restored and hl.get_window("address:" .. opened.address)
+    if still then
+      local no_warps = hl.get_config("cursor.no_warps")
+      hl.config({ cursor = { no_warps = true } })
+      hl.dispatch(hl.dsp.focus({ window = still }))
+      hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = still }))
+      hl.timer(function()
+        hl.config({ cursor = { no_warps = no_warps } })
+      end, { timeout = 1, type = "oneshot" })
+    end
+  end, { timeout = 1, type = "oneshot" })
+end)
+
 -- Windows snapped before a reload are still watched after it.
 keep_snapped()
 
@@ -633,8 +808,28 @@ end)
 -- Transparent and non-consuming, so the click still reaches the window.
 local passthrough = { transparent = true, non_consuming = true, ignore_mods = true }
 
-hl.bind("mouse:272", check_soon, passthrough)
-hl.bind("mouse:272", check_soon, {
+-- Hyprland keeps one bind per button, so others that need the left button
+-- (web-nav.lua) add to these lists rather than binding it again. A press the
+-- titlebar takes for its drag never comes here; one on a layer over it does.
+M.on_press = {}
+M.on_release = {}
+
+local function pressed()
+  for _, hook in ipairs(M.on_press) do
+    hook()
+  end
+  check_soon()
+end
+
+local function released()
+  for _, hook in ipairs(M.on_release) do
+    hook()
+  end
+  check_soon()
+end
+
+hl.bind("mouse:272", pressed, passthrough)
+hl.bind("mouse:272", released, {
   release = true,
   transparent = passthrough.transparent,
   non_consuming = passthrough.non_consuming,
