@@ -704,13 +704,32 @@ end
 -- through. Handlers for the same event can run in either order, so a window
 -- counts as opening until this file's open handler has seen it, and for that
 -- event after.
+--
+-- A dialog is part of the window that asked for it in the same way, even when
+-- another process draws it, as the file picker a browser opens through the
+-- desktop portal is. Omarchy leaves a window that floats on its own account --
+-- a modal dialog, the portal's pickers, an app with a float rule of its own --
+-- without its open tag, so any such window keeps a maximized one maximized,
+-- and it opens above it, as a dialog does on Windows.
+local OPENED_TAG = "omarchy-mode-opened"
 local seen = {}
 local opening = {}
 for _, window in ipairs(hl.get_windows() or {}) do
   seen[window.address] = true
 end
 
-local function same_app_opening(window)
+local function floats_on_its_own(window)
+  return window.floating and not tagged(window, OPENED_TAG)
+end
+
+-- Whether the opening window belongs over a maximized one rather than beside
+-- it: one of the same app's windows, or a dialog.
+local function belongs_over(opened, window)
+  return (opened.class ~= nil and opened.class ~= "" and opened.class == window.class)
+    or floats_on_its_own(opened)
+end
+
+local function own_window_opening(window)
   -- Hyprland hands windows over as userdata; an address string is left be.
   local kind = type(window)
   if (kind ~= "table" and kind ~= "userdata") or not window.class or window.class == "" then
@@ -721,7 +740,7 @@ local function same_app_opening(window)
     return false
   end
   for _, other in ipairs(hl.get_workspace_windows(tostring(id)) or {}) do
-    if other.address ~= window.address and other.class == window.class
+    if other.address ~= window.address and belongs_over(other, window)
       and (not seen[other.address] or opening[other.address]) then
       return true
     end
@@ -734,7 +753,7 @@ local window_dsp = hl.dsp.window
 local fullscreen = window_dsp._windows_like_fullscreen or window_dsp.fullscreen
 window_dsp._windows_like_fullscreen = fullscreen
 window_dsp.fullscreen = function(args)
-  if type(args) == "table" and args.mode == "maximized" and args.action == "unset" and same_app_opening(args.window) then
+  if type(args) == "table" and args.mode == "maximized" and args.action == "unset" and own_window_opening(args.window) then
     return fullscreen({ mode = "maximized", action = "set", window = args.window })
   end
   return fullscreen(args)
@@ -750,20 +769,22 @@ hl.on("window.open", function(opened)
   end
 
   local workspace_id = opened and opened.workspace and opened.workspace.id
-  local class = opened and opened.class
-  if not workspace_id or workspace_id < 1 or not class or class == "" then
+  if not workspace_id or workspace_id < 1 then
     return
   end
 
   local again = {}
   for _, window in ipairs(hl.get_workspace_windows(tostring(workspace_id)) or {}) do
-    if window.address ~= opened.address and window.class == class and maximized_boxes[window.address] then
+    if window.address ~= opened.address and maximized_boxes[window.address] and belongs_over(opened, window) then
       table.insert(again, window.address)
     end
   end
   if #again == 0 then
     return
   end
+  -- A dialog goes above the maximized window even when that never left its
+  -- maximized size, which leaves the dialog under it.
+  local dialog = floats_on_its_own(opened)
 
   hl.timer(function()
     local restored = false
@@ -778,7 +799,7 @@ hl.on("window.open", function(opened)
     -- Maximizing focuses the app's main window, which would close a menu the
     -- moment it opened, so the new window is given focus back and kept on top,
     -- with the pointer left where it is.
-    local still = restored and hl.get_window("address:" .. opened.address)
+    local still = (restored or dialog) and hl.get_window("address:" .. opened.address)
     if still then
       local no_warps = hl.get_config("cursor.no_warps")
       hl.config({ cursor = { no_warps = true } })
