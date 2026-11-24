@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "dleadmanps.windows-like",
   "name": "Windows-like Windows",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "dleadmanps",
   "license": "MIT",
-  "description": "Windows-style dock and floating windows: open-app indicators, window previews, click to minimize, a pointer that stays put, titlebars kept in reach, drag to maximize or snap to a half or quarter, and back, forward and an address bar for web apps",
+  "description": "Windows-style dock and floating windows. Setup: the plugin only works on floating workspaces, so press Super+L until the layout says Floating, or pick Super+Space > Appearance > Workspace Layout > Floating for all. Features: • Dock indicators and live window previews • Click to minimize • Titlebars kept in reach • Drag to the top to maximize, or a side to snap to a half or quarter • Dialogs open over maximized windows • Back, forward, refresh and an address bar for web apps",
   "kinds": [
     "service"
   ],

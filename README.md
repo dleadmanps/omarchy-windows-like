@@ -5,10 +5,18 @@ behave more like Windows:
 
 - **Open-app indicators**: a short line under each open app in the dock, and a
   longer accent-coloured line under the app in focus.
+- **Window previews**: hover an app in the dock to see a live preview of each
+  of its open windows. Click a preview to bring that window to the front, or
+  middle-click it to close it.
 - **Click to minimize**: clicking the app in focus in the dock minimizes it.
   With several windows open, clicks cycle through them first.
+- **Minimize in place**: minimizing from the dock makes the window disappear
+  where it is, instead of sliding away.
 - **Pointer stays put**: restoring or raising a window from the dock leaves the
-  mouse pointer where it is, instead of warping it into the window.
+  mouse pointer where it is, instead of moving it into the window.
+- **Every window in the dock**: apps without a launcher entry still show up
+  while they're open, and Omarchy's own terminal windows (such as the agent
+  window) are grouped under the pinned terminal.
 - **Titlebar stays in reach**: a floating window dropped with its titlebar under
   the top bar (or off the top of the screen) slides down so you can grab it
   again. New windows that open too tall shrink to fit.
@@ -17,17 +25,14 @@ behave more like Windows:
   that quarter if the pointer is in the top or bottom quarter of the edge. A
   maximized window moves over to the other half to make room. A preview shows
   where the window will land while you drag.
-- **Window previews**: hover an app in the dock to see a live preview of each
-  of its open windows. Click a preview to bring that window to the front, or
-  middle-click it to close it.
+- **Dialogs on top**: file pickers and other dialogs open above a maximized
+  window and leave it maximized, instead of shrinking it and opening behind it.
 - **Web app navigation**: web apps (sites opened as apps, such as GitHub) get
   back, forward and refresh buttons on their titlebar, and the page's address
   beside the title. Click the address to copy it, or type a new one to open it
   in a new window.
-- **Minimize in place**: minimizing from the dock makes the window disappear
-  where it is, instead of sliding away.
 
-![Open-app indicators in the dock](preview.png)
+![Windows-like Windows](preview.png)
 
 These are the same changes proposed to Omarchy itself in
 [#19401](https://github.com/omacom/omarchy/pull/19401),
@@ -55,6 +60,17 @@ That's it. The plugin replaces Omarchy's dock with its own copy (the way
 `omarchy plugin clone` does), and on first load turns on the window behaviour in
 Hyprland. Hyprland reloads once while it does this. Everything starts switched
 on.
+
+### Turn on floating mode
+
+The dock and every feature only work on workspaces in floating mode, so switch
+to it after installing:
+
+- **One workspace**: press **Super + L** to cycle its layout (Tiling, Scrolling,
+  Floating) until the notification says Floating. **Super + Alt + L** cycles
+  back.
+- **Every workspace**: open the Omarchy menu with **Super + Space** and pick
+  **Appearance > Workspace Layout > Floating**.
 
 ### Optional: add a settings menu
 
@@ -161,6 +177,8 @@ Drag to maximize:
 - The web app address is the one the browser last saved, which can lag a few
   seconds behind the page. Typing a new address opens a new window, as the
   browser takes no address from outside for an app window.
+- Any window that floats on its own (a dialog, or an app with its own float
+  rule) opens over a maximized window instead of shrinking it.
 - Hyprland allows only one maximized window per workspace. When you maximize a
   second one, the first keeps its full size behind it (and the dock stays hidden
   for it), then goes back to its own size once you move it.
