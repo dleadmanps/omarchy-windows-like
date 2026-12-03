@@ -1,0 +1,32 @@
+#!/bin/bash
+
+# Writes the smallest size the X11 app with process id <pid> says it can draw
+# at (WM_NORMAL_HINTS), as "<width> <height>", or "none", to <out>.
+# floating-bounds.lua starts this in the background for an XWayland window and
+# only ever reads <out>, so the compositor never waits on X. The caller bounds
+# it with timeout(1); it also looks at no more than 64 client windows.
+#
+# Usage: x11-min-size <pid> <out>
+
+pid=$1
+out=$2
+
+if [[ ! $pid =~ ^[0-9]+$ || -z $out ]]; then
+  echo "Usage: x11-min-size <pid> <out>" >&2
+  exit 1
+fi
+
+result=none
+if command -v xprop >/dev/null; then
+  ids=$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*' | head -n 64)
+  for id in $ids; do
+    size=$(xprop -id "$id" _NET_WM_PID WM_NORMAL_HINTS 2>/dev/null \
+      | awk -v pid="$pid" '/^_NET_WM_PID/ { mine = ($3 == pid) } mine && /minimum size:/ { print $(NF-2), $NF; exit }')
+    if [[ -n $size ]]; then
+      result=$size
+      break
+    fi
+  done
+fi
+
+printf '%s\n' "$result" >"$out.tmp" && mv "$out.tmp" "$out"

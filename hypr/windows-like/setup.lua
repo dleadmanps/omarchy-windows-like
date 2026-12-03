@@ -19,6 +19,8 @@ return function(settings)
   local bounds = require("windows-like.floating-bounds")
   bounds.keep_title_bar = settings.title_bar == true
   bounds.drop_maximize = settings.drag_snap == true
+  -- Where the plugin's helper scripts are (x11-min-size).
+  bounds.plugin_dir = settings.plugin_dir
 
   -- Back, forward and refresh on the titlebar, for web apps and browsers.
   if settings.web_nav and settings.plugin_dir then

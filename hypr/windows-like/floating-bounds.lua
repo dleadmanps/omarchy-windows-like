@@ -50,14 +50,21 @@ end
 -- also kept beside the Hyprland instance, whose window addresses they are.
 local own_sizes = {}
 
-local function own_sizes_path()
+-- The Hyprland instance's own runtime directory, for state that is only good
+-- for its window addresses.
+local function instance_dir()
   local runtime = os.getenv("XDG_RUNTIME_DIR")
   local signature = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
   if not runtime or runtime == "" or not signature or signature == "" then
     return nil
   end
 
-  return runtime .. "/hypr/" .. signature .. "/windows-like-own-sizes"
+  return runtime .. "/hypr/" .. signature
+end
+
+local function own_sizes_path()
+  local dir = instance_dir()
+  return dir and dir .. "/windows-like-own-sizes"
 end
 
 local function save_own_sizes()
@@ -408,7 +415,13 @@ end
 -- address. Hyprland neither reports nor enforces it, so an app such as Spotify
 -- (800 by 600) given less draws at its minimum anyway and is cut off. Read
 -- from the app's WM_NORMAL_HINTS once per window, false when it names none.
+-- X is never waited on here: the plugin's x11-min-size script reads the hints
+-- in the background, bounded in time and work, into a file of its own, and a
+-- window snapped before it answers (or when it fails) snaps without the hint.
 local min_sizes = {}
+-- The windows whose lookup has been started, by address.
+local min_size_lookups = {}
+local MIN_SIZE_TIMEOUT = 2
 
 -- The smallest size Hyprland has been seen to hold a window at, by address.
 -- Since Hyprland 0.57 a Wayland app's own minimum is enforced, the window
@@ -423,7 +436,48 @@ local function larger(a, b)
   return { width = math.max(a.width, b.width), height = math.max(a.height, b.height) }
 end
 
-local function x11_min_size(window)
+local x11_min_size, start_min_size_lookup
+
+local function min_size_path(address)
+  local dir = instance_dir()
+  return dir and dir .. "/windows-like-min-size-" .. address:gsub("[^%w]", "")
+end
+
+local function shell_quote(text)
+  return "'" .. text:gsub("'", "'\\''") .. "'"
+end
+
+-- Starts the lookup once per window, and reads its answer when it should have
+-- one, laying out again a window already snapped too small for it.
+local MIN_SIZE_CHECKS = { 300, (MIN_SIZE_TIMEOUT * 1000) + 200 }
+
+start_min_size_lookup = function(window)
+  local address = window.address
+  local path = min_size_path(address)
+  if min_size_lookups[address] or not (path and M.plugin_dir and window.xwayland and window.pid) then
+    return
+  end
+
+  min_size_lookups[address] = true
+  hl.exec_cmd("timeout " .. MIN_SIZE_TIMEOUT .. " " .. shell_quote(M.plugin_dir .. "/x11-min-size") .. " "
+    .. math.floor(window.pid) .. " " .. shell_quote(path))
+
+  for _, after in ipairs(MIN_SIZE_CHECKS) do
+    hl.timer(function()
+      local now = hl.get_window("address:" .. address)
+      if not now or min_sizes[address] ~= nil then
+        return
+      end
+      local least = x11_min_size(now)
+      local spot = snap_zones[address]
+      if least and spot and share_again then
+        share_again(spot.monitor)
+      end
+    end, { timeout = after, type = "oneshot" })
+  end
+end
+
+x11_min_size = function(window)
   if not (window.xwayland and window.pid) then
     return nil
   end
@@ -433,24 +487,23 @@ local function x11_min_size(window)
     return known or nil
   end
 
+  local path = min_size_path(window.address)
+  local file = path and io.open(path, "r")
+  if not file then
+    start_min_size_lookup(window)
+    return nil
+  end
+
   local found = false
-  local command = "command -v xprop >/dev/null || exit 0; "
-    .. "for id in $(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*'); do "
-    .. "xprop -id \"$id\" _NET_WM_PID WM_NORMAL_HINTS 2>/dev/null | awk -v pid=" .. math.floor(window.pid) .. " "
-    .. "'/^_NET_WM_PID/ { mine = ($3 == pid) } mine && /minimum size:/ { print $(NF-2), $NF; exit }'; "
-    .. "done"
-  local output = io.popen and io.popen(command)
-  if output then
-    local width, height = (output:read("*a") or ""):match("(%d+) (%d+)")
-    output:close()
-    if width then
-      -- X11 apps count physical pixels when XWayland is not scaled.
-      local scale = 1
-      if hl.get_config("xwayland.force_zero_scaling") and window.monitor and (window.monitor.scale or 0) > 0 then
-        scale = window.monitor.scale
-      end
-      found = { width = math.ceil(tonumber(width) / scale), height = math.ceil(tonumber(height) / scale) }
+  local width, height = (file:read("*l") or ""):match("^(%d+) (%d+)$")
+  file:close()
+  if width then
+    -- X11 apps count physical pixels when XWayland is not scaled.
+    local scale = 1
+    if hl.get_config("xwayland.force_zero_scaling") and window.monitor and (window.monitor.scale or 0) > 0 then
+      scale = window.monitor.scale
     end
+    found = { width = math.ceil(tonumber(width) / scale), height = math.ceil(tonumber(height) / scale) }
   end
 
   min_sizes[window.address] = found
@@ -461,6 +514,13 @@ min_size = function(window)
   return larger(x11_min_size(window), learned_sizes[window.address])
 end
 
+-- Asked as an X11 window opens, so the answer is there by its first snap.
+hl.on("window.open", function(window)
+  if window and window.address and window.xwayland then
+    start_min_size_lookup(window)
+  end
+end)
+
 hl.on("window.close", function(window)
   if not window then
     return
@@ -469,6 +529,13 @@ hl.on("window.close", function(window)
   local spot = snap_zones[window.address]
   local squeezed = min_sizes[window.address] or learned_sizes[window.address]
   min_sizes[window.address] = nil
+  if min_size_lookups[window.address] then
+    min_size_lookups[window.address] = nil
+    local path = min_size_path(window.address)
+    if path then
+      os.remove(path)
+    end
+  end
   learned_sizes[window.address] = nil
   snap_zones[window.address] = nil
   if spot and squeezed and share_again then
