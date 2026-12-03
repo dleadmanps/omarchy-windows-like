@@ -29,10 +29,6 @@ local SELF_FRAMED_TAG = "omarchy-self-framed"
 -- resized or maximized itself.
 local BEHIND_TAG = require("windows-like.floating-marks").behind
 
--- The size a window kept at full size behind a maximized one had before, by
--- address, for when it is maximized and restored itself.
-local own_sizes = {}
-
 -- The box each maximized window on a floating workspace has, by address (see
 -- track_maximized below).
 local maximized_boxes = {}
@@ -47,6 +43,63 @@ local function tagged(window, name)
 
   return false
 end
+
+-- The size a window kept at full size behind a maximized one had before, by
+-- address, for when it is maximized and restored itself. A reload starts this
+-- file afresh while the window keeps its full size and tag, so the sizes are
+-- also kept beside the Hyprland instance, whose window addresses they are.
+local own_sizes = {}
+
+local function own_sizes_path()
+  local runtime = os.getenv("XDG_RUNTIME_DIR")
+  local signature = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+  if not runtime or runtime == "" or not signature or signature == "" then
+    return nil
+  end
+
+  return runtime .. "/hypr/" .. signature .. "/windows-like-own-sizes"
+end
+
+local function save_own_sizes()
+  local path = own_sizes_path()
+  local file = path and io.open(path, "w")
+  if not file then
+    return
+  end
+
+  for address, box in pairs(own_sizes) do
+    file:write(string.format("%s %d %d %d %d\n", address, math.floor(box.x), math.floor(box.y),
+      math.floor(box.width), math.floor(box.height)))
+  end
+  file:close()
+end
+
+local function set_own_size(address, box)
+  if own_sizes[address] ~= box then
+    own_sizes[address] = box
+    save_own_sizes()
+  end
+end
+
+-- Only the windows still kept behind, as they were before the reload.
+local function load_own_sizes()
+  local path = own_sizes_path()
+  local file = path and io.open(path, "r")
+  if not file then
+    return
+  end
+
+  for line in file:lines() do
+    local address, x, y, width, height = line:match("^(%S+) (%-?%d+) (%-?%d+) (%d+) (%d+)$")
+    local window = address and hl.get_window("address:" .. address)
+    if window and tagged(window, BEHIND_TAG) then
+      own_sizes[address] = { x = tonumber(x), y = tonumber(y), width = tonumber(width), height = tonumber(height) }
+    end
+  end
+  file:close()
+end
+
+load_own_sizes()
 
 local function set_behind(window, on)
   hl.dispatch(hl.dsp.window.tag({ tag = (on and "+" or "-") .. BEHIND_TAG, window = window }))
@@ -692,7 +745,7 @@ local function make_room(window, monitor, zone)
       -- Forgotten first, so leaving the maximized state does not put it back
       -- at the size it had before (track_maximized).
       maximized_boxes[other.address] = nil
-      own_sizes[other.address] = nil
+      set_own_size(other.address, nil)
       if maximized then
         hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", window = other }))
       end
@@ -774,12 +827,14 @@ end
 local SNAP_PREVIEW = "omarchy-shell -q dleadmanps.windows-like "
 local WATCH_EVERY = 30
 local WATCH_IDLE_TICKS = 40
--- Hyprland does not say whether the button is still held, so a window that
--- stands still with the pointer on it may be a drag paused over it. It is
--- read four times a second for up to 30 seconds more, so a drag that carries
--- on gets its preview back.
+-- A window standing still may be a drag paused over it. While the left
+-- button is known to be down it is read four times a second for as long as it
+-- is held, so a drag that carries on gets its preview back. A press the
+-- titlebar takes never reaches the binds below, so one with the pointer on it
+-- is otherwise read that way for up to 30 seconds more.
 local WATCH_PAUSED_EVERY = 250
 local WATCH_PAUSED_TICKS = 120
+local button_held = false
 local preview_zone = nil
 local preview_monitor = nil
 local watch = nil
@@ -906,7 +961,8 @@ local function watch_tick(generation)
 
   local every = WATCH_EVERY
   if not wanted and watch.idle >= WATCH_IDLE_TICKS then
-    if watch.idle >= WATCH_IDLE_TICKS + WATCH_PAUSED_TICKS or not pointer_on(window, cursor) then
+    local gone = watch.idle >= WATCH_IDLE_TICKS + WATCH_PAUSED_TICKS or not pointer_on(window, cursor)
+    if gone and not button_held then
       watch, dragging = nil, nil
       return
     end
@@ -961,7 +1017,7 @@ local function check()
   -- before is no longer the one to go back to.
   if (moved or resized) and tagged(window, BEHIND_TAG) then
     set_behind(window, false)
-    own_sizes[window.address] = nil
+    set_own_size(window.address, nil)
   end
   if (moved or resized) and tagged(window, SNAPPED_TAG) then
     set_snapped(window, false)
@@ -1006,42 +1062,60 @@ hl.on("window.active", check_soon)
 -- A window opening on a floating workspace is placed by the app or centered by
 -- Hyprland, and one taller than the screen then opens with its titlebar under
 -- the top bar or above the screen. It is brought into reach the same way, and
--- one that would then run past the bottom of the screen loses that much
--- height. Apps such as Steam settle on their size a moment after they open,
--- so a new window is read again for a few seconds.
+-- one brought down that would then run past the bottom of the screen loses
+-- that much height. Apps such as Steam settle on their size a moment after
+-- they open, so a new window is read again for a few seconds, until the user
+-- takes it: a click on it, or a move that was not ours. A window whose
+-- titlebar is already in reach is left as it is, however far down it goes.
 local OPEN_EVERY = 250
 local OPEN_TICKS = 20
+
+-- The windows still being watched, by address, with where each was last left.
+local settling = {}
 
 local function fit_opened(window)
   local y = keep_title_bar_visible(window)
   local monitor = window.monitor
-  if not monitor or not monitor.scale or monitor.scale <= 0 then
-    return y
+  if not y or not monitor or not monitor.scale or monitor.scale <= 0 then
+    return y, window.size.y
   end
 
   local _, my, _, height = logical_box(monitor)
   local border = hl.get_config("general.border_size") or 0
-  local room = math.floor(my + height - ((monitor.reserved or {}).bottom or 0) - border - (y or window.at.y))
+  local room = math.floor(my + height - ((monitor.reserved or {}).bottom or 0) - border - y)
   if window.size.y > room and room > 0 then
     hl.dispatch(hl.dsp.window.resize({ x = math.floor(window.size.x), y = room, relative = false, window = window }))
+    return y, room
   end
 
-  return y
+  return y, window.size.y
 end
 
 local function watch_opened(address, ticks)
+  local seen = settling[address]
   local window = hl.get_window("address:" .. address)
-  if not (M.keep_title_bar and managed(window)) then
+  if not (seen and M.keep_title_bar and managed(window)) then
+    settling[address] = nil
     return
   end
 
-  local y = fit_opened(window)
+  -- Moved at the same size since the last read, it was moved by the user.
+  local same_size = seen.width == window.size.x and seen.height == window.size.y
+  if seen.x and same_size and (seen.x ~= window.at.x or seen.y ~= window.at.y) then
+    settling[address] = nil
+    return
+  end
+
+  local y, height = fit_opened(window)
+  settling[address] = { x = window.at.x, y = y or window.at.y, width = window.size.x, height = height }
   -- So the next check does not take the correction for a drop.
   if y and last and last.address == address then
     last.y = y
   end
 
-  if ticks > 1 then
+  if ticks <= 1 then
+    settling[address] = nil
+  else
     hl.timer(function()
       watch_opened(address, ticks - 1)
     end, { timeout = OPEN_EVERY, type = "oneshot" })
@@ -1054,6 +1128,7 @@ hl.on("window.open", function(window)
   end
 
   -- Read once the workspace mode has tagged and placed it.
+  settling[window.address] = {}
   hl.timer(function()
     watch_opened(window.address, OPEN_TICKS)
   end, { timeout = 1, type = "oneshot" })
@@ -1106,12 +1181,12 @@ local function track_maximized(workspace_id)
         local drop = lowest and math.max(0, lowest - was.y) or 0
         -- Handed over again, it is at the full size it was given last time:
         -- the size from before the first hand-over is still the one to keep.
-        own_sizes[window.address] = own_sizes[window.address] or box_of(window)
+        set_own_size(window.address, own_sizes[window.address] or box_of(window))
         place(window, { x = was.x, y = was.y + drop, width = was.width, height = was.height - drop })
         set_behind(window, true)
       elseif own_sizes[window.address] then
         place(window, own_sizes[window.address])
-        own_sizes[window.address] = nil
+        set_own_size(window.address, nil)
       end
     end
   end
@@ -1264,6 +1339,17 @@ M.on_press = {}
 M.on_release = {}
 
 local function pressed()
+  button_held = true
+  -- A press on a window still being watched hands it to the user.
+  if next(settling) then
+    local cursor = hl.get_cursor_pos()
+    for address in pairs(settling) do
+      local window = hl.get_window("address:" .. address)
+      if not window or (cursor and pointer_on(window, cursor)) then
+        settling[address] = nil
+      end
+    end
+  end
   for _, hook in ipairs(M.on_press) do
     hook()
   end
@@ -1271,6 +1357,7 @@ local function pressed()
 end
 
 local function released()
+  button_held = false
   for _, hook in ipairs(M.on_release) do
     hook()
   end
