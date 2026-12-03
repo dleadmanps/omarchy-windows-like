@@ -3,8 +3,10 @@
 -- on every window, so the web-nav script they run only acts on web apps and
 -- browsers. The address field beside the title is the shell's (WebNav.qml).
 --
--- Omarchy adds the window buttons as the config loads, once something floats;
--- these are added after it, which puts them to the left of minimize. They are
+-- Omarchy adds the window buttons as the config loads (4.5: once something
+-- floats); these are added after it, which puts them to the left of minimize.
+-- The titlebars draw Omarchy's buttons as shapes and these as text, so the
+-- glyphs are the ones that sit centred at the shapes' weight. They are
 -- added again whenever the titlebar plugin has been loaded since, as its
 -- buttons go with each config load.
 
@@ -23,13 +25,7 @@ local function theme_colors()
     file:close()
   end
 
-  -- The titlebar's color, as Omarchy's workspace-modes.lua picks it.
-  local background = colors.background or "rgb(1a1b26)"
-  local titlebar = colors.lighter_background
-  if not titlebar or titlebar == background then
-    titlebar = colors.selection or background
-  end
-  return { titlebar = titlebar, foreground = colors.foreground or "rgb(c0caf5)" }
+  return { foreground = colors.foreground or "rgb(c0caf5)" }
 end
 
 local added = false
@@ -43,12 +39,14 @@ local function add_buttons(script)
   local colors = theme_colors()
   -- Added right to left, so they read back, forward, refresh.
   for _, button in ipairs({
-    { icon = "↻", action = "refresh" },
-    { icon = "→", action = "forward" },
-    { icon = "←", action = "back" },
+    { icon = "⭮", action = "refresh" },
+    { icon = "⟶", action = "forward" },
+    { icon = "⟵", action = "back" },
   }) do
+    -- No face of their own, as Omarchy's buttons have none since 4.6: one in
+    -- the bar's color shows as a box where the window isn't fully opaque.
     hl.plugin.hyprbars.add_button({
-      bg_color = colors.titlebar,
+      bg_color = "rgba(00000000)",
       fg_color = colors.foreground,
       size = 20,
       icon = button.icon,

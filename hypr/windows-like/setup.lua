@@ -6,7 +6,10 @@ return function(settings)
   -- Newer Omarchy names the apps that draw their own titlebar (and get no
   -- hyprbars titlebar). Tagging them tells floating-bounds.lua there is no
   -- titlebar above such a window. Omarchy 4.5 gives every window a titlebar.
-  if o and o.self_framed_apps then
+  -- From 4.6 (which names o.chromium_browsers) those apps are the Chromium
+  -- browsers, and they get a titlebar after all when set to use the system
+  -- title bar, as Omarchy sets them, so none is tagged.
+  if o and o.self_framed_apps and not o.chromium_browsers then
     hl.window_rule({ match = { class = o.self_framed_apps }, tag = "+omarchy-self-framed" })
   end
 
@@ -20,6 +23,11 @@ return function(settings)
   -- Back, forward and refresh on the titlebar, for web apps and browsers.
   if settings.web_nav and settings.plugin_dir then
     require("windows-like.web-nav").setup(settings.plugin_dir, bounds)
+  end
+
+  -- The window under the pointer becomes active on floating workspaces too.
+  if settings.hover_focus then
+    require("windows-like.hover-focus").setup()
   end
 
   -- Marks for the dock are only taken off by floating-bounds as a window is

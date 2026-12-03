@@ -64,6 +64,61 @@ Item {
   // Back, forward, refresh and an address field on a web app's titlebar.
   readonly property bool webNav: root.settings.webNav !== false
 
+  // A theme switch redraws the app icons once the theme is on screen. The dock
+  // stays out of sight from the switch until they are all drawn for the new
+  // theme, so no icon changes color in view. Drawn means each icon drawn from
+  // an app's own logo, by Omarchy's icons-auto or the Themed App Icons
+  // plugin, is newer than the switch; with none, the set's own redraw is
+  // enough. It never waits longer than iconsWait.
+  property bool iconsPending: false
+  readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/omarchy"
+  FileView {
+    path: root.stateDir + "/current/theme.generation"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      reload()
+      root.iconsPending = true
+      iconsWait.restart()
+    }
+  }
+  FileView {
+    path: root.stateDir + "/current/icons.revision"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      reload()
+      root.iconsRevision++
+      root.scanDrawnPathIcons()
+      if (!root.iconsPending) return
+      if (iconsCheck.running) iconsCheck.queued = true
+      else iconsCheck.running = true
+    }
+  }
+  Process {
+    id: iconsCheck
+    property bool queued: false
+    command: ["bash", "-c", 'shopt -s nullglob; s="$1"; g=$s/current/theme.generation; for t in "$s"/icons-auto/*.svg.tpl; do n=${t##*/}; [[ $s/current/icons/${n%.tpl} -nt $g ]] || exit 1; done; for t in "$s"/themed-icons/templates/*.svg.tpl; do n=${t##*/}; [[ $s/themed-icons/drawn/${n%.tpl} -nt $g ]] || exit 1; done', "bash", root.stateDir]
+    onExited: function(code) {
+      if (code === 0) iconsShow.restart()
+      if (queued) {
+        queued = false
+        running = true
+      }
+    }
+  }
+  // A moment for the dock's images to reload from the new files.
+  Timer {
+    id: iconsShow
+    interval: 120
+    onTriggered: root.iconsPending = false
+  }
+  Timer {
+    id: iconsWait
+    interval: 3000
+    onTriggered: root.iconsPending = false
+  }
+
   // The window behaviour lives in Hyprland. The windows-like script writes the
   // Hyprland toggle that loads hypr/ from here, and reloads Hyprland only when
   // that toggle changes, so this is cheap on every start (see onCompleted).
@@ -210,10 +265,50 @@ Item {
     return item ? DesktopEntries.byId(item.key) : null
   }
 
+  // An app that names its icon by its file has it drawn in the theme's colors
+  // under a name made from the path, by Omarchy's icons-auto or the Themed App
+  // Icons plugin: omarchy-path, the path with every run of other characters a
+  // dash, and the first 8 hex digits of its MD5. The drawn ones are listed
+  // here, name to file, again after each redraw, and used before the file.
+  property var drawnPathIcons: ({})
+  property int iconsRevision: 0
+  Process {
+    id: drawnPathScan
+    property bool queued: false
+    command: ["bash", "-c", "shopt -s nullglob; for f in \"$1\"/current/icons/omarchy-path*.svg \"$1\"/themed-icons/drawn/omarchy-path*.svg; do b=${f##*/}; printf '%s\\t%s\\n' \"${b%.svg}\" \"$f\"; done", "_", root.stateDir]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var found = {}
+        String(text || "").split("\n").forEach(function(line) {
+          var tab = line.indexOf("\t")
+          if (tab > 0) found[line.slice(0, tab)] = line.slice(tab + 1)
+        })
+        root.drawnPathIcons = found
+      }
+    }
+    onExited: if (queued) { queued = false; running = true }
+  }
+  function scanDrawnPathIcons() {
+    if (drawnPathScan.running) drawnPathScan.queued = true
+    else drawnPathScan.running = true
+  }
+
+  function themedIcon(icon) {
+    var lib = root.appLibrary
+    var value = String(icon || "")
+    if (value.charAt(0) === "/") {
+      var name = ("omarchy-path" + value.replace(/[^A-Za-z0-9]+/g, "-")).replace(/-$/, "") + "-" + Qt.md5(value).slice(0, 8)
+      var drawn = root.drawnPathIcons[name]
+      if (drawn)
+        return "file://" + drawn + "?theme=" + root.iconsRevision
+    }
+    return lib ? lib.iconSource(icon) : Quickshell.iconPath(value, true)
+  }
+
   function iconFor(item) {
     var entry = entryFor(item)
     var icon = entry && entry.icon ? entry.icon : (item ? item.key : "")
-    return root.appLibrary ? root.appLibrary.iconSource(icon) : Quickshell.iconPath(icon, true)
+    return root.appLibrary ? root.themedIcon(icon) : Quickshell.iconPath(icon, true)
   }
 
   function launch(item) {
@@ -395,6 +490,7 @@ Item {
   Component.onCompleted: {
     refresh()
     syncItemModel()
+    scanDrawnPathIcons()
     Util.execDetached(Util.shellQuote(root.pluginDir + "/windows-like") + " sync")
   }
   // Disabling the plugin unloads it: the script then reloads Hyprland so the

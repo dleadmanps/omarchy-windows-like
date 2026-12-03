@@ -51,6 +51,10 @@ Item {
   readonly property int gridWidth: columns * cellWidth
   readonly property int cardHeight: Math.min(panel.height - screenMargin * 2, inset * 2 + headerHeight + headerSpacing + visibleRows * cellHeight)
 
+  function themedIcon(icon) {
+    return root.dock ? root.dock.themedIcon(icon) : (root.appLibrary ? root.appLibrary.iconSource(icon) : "")
+  }
+
   function open() {
     root.selectedIndex = 0
     if (root.appLibrary) root.appLibrary.refreshIcons()
@@ -334,7 +338,7 @@ Item {
                 width: root.iconSize
                 height: root.iconSize
                 sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
-                source: root.appLibrary ? root.appLibrary.iconSource(cell.modelData.icon) : ""
+                source: root.appLibrary ? root.themedIcon(cell.modelData.icon) : ""
                 fillMode: Image.PreserveAspectFit
                 // Loaded with the cell, from Qt's image cache after the first
                 // open, so icons do not pop in after the grid has appeared.
@@ -425,7 +429,7 @@ Item {
       width: root.iconSize
       height: root.iconSize
       sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
-      source: root.dragEntry && root.appLibrary ? root.appLibrary.iconSource(root.dragEntry.icon) : ""
+      source: root.dragEntry && root.appLibrary ? root.themedIcon(root.dragEntry.icon) : ""
       fillMode: Image.PreserveAspectFit
       smooth: true
       mipmap: true

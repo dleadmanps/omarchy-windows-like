@@ -22,7 +22,9 @@ behave more like Windows:
   again. New windows that open too tall shrink to fit.
 - **Drag to snap**: drop a floating window with the pointer on the top bar to
   maximize it, or against the left or right screen edge to fill that half, or
-  that quarter if the pointer is in the top or bottom quarter of the edge. A
+  that quarter if the pointer is in the top or bottom tenth of the edge. The
+  corners work from the top bar and the bottom edge too: within a tenth of
+  either end, a drop there fills that quarter. A
   maximized window moves over to the other half to make room. A preview shows
   where the window will land while you drag.
 - **Dialogs on top**: file pickers and other dialogs open above a maximized
@@ -105,9 +107,10 @@ cd ~/.config/omarchy/plugins/dleadmanps.windows-like
 | `drag-snap`      | Drop on the top bar to maximize, on a side edge to snap to a half or quarter |
 | `window-previews` | Hovering a dock icon shows previews of that app's windows        |
 | `web-nav`        | Back, forward, refresh and the address on web app titlebars       |
+| `hover-focus`    | On floating workspaces, the window under the pointer becomes active without a click (off by default) |
 
 Settings are kept in `~/.config/omarchy/windows-like.json`. The dock picks up
-changes right away. `title-bar`, `drag-snap` and `web-nav` run inside Hyprland,
+changes right away. `title-bar`, `drag-snap`, `web-nav` and `hover-focus` run inside Hyprland,
 so changing them reloads Hyprland. The dock's own settings (position, auto-hide, pins) still
 work as before through `omarchy dock`.
 

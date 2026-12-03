@@ -276,7 +276,6 @@ PanelWindow {
     return Math.max(window.gap, Math.min(window.height - popup.height - window.gap, center - popup.height / 2))
   }
 
-  visible: !remapGuard.remapping
   color: "transparent"
   WlrLayershell.namespace: "omarchy-dock"
   WlrLayershell.layer: WlrLayer.Top
@@ -335,11 +334,6 @@ PanelWindow {
     }
   }
 
-  ScreenMoveRemap {
-    id: remapGuard
-    window: window
-  }
-
   HyprlandFocusGrab {
     active: window.menuOpen
     windows: [window]
@@ -382,7 +376,9 @@ PanelWindow {
     // at once, with nothing to watch in between. Hidden by opacity rather than
     // visibility, so the icons keep their textures and are drawn on the first
     // frame back instead of being uploaded again.
-    opacity: window.shown ? 1 : 0
+    // It also waits out of sight while a theme switch redraws the app icons
+    // (Dock.iconsPending).
+    opacity: window.shown && !(window.dock && window.dock.iconsPending) ? 1 : 0
 
     HoverHandler {
       id: bodyHover

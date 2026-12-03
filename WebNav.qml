@@ -40,9 +40,32 @@ Item {
 
   // Hyprland's titlebar, as omarchy's workspace-modes.lua sets it up.
   readonly property int barHeight: 30
-  // The titlebar's buttons, Omarchy's three and the plugin's back, forward and
+  // What the titlebar shows, read from Hyprland once the shell starts. Omarchy
+  // 4.5 has three buttons and the window's title; 4.6 adds a tile button and,
+  // with titlebars new enough to have the option, the app's icon in place of
+  // the title.
+  property bool barTitle: true
+  property bool barIcon: false
+  // The titlebar's buttons, Omarchy's and the plugin's back, forward and
   // refresh (hypr/windows-like/web-nav.lua), and the bar's padding.
-  readonly property int buttonsWidth: 6 * (20 + 8) + 10 + 6
+  readonly property int buttonsWidth: ((root.barIcon ? 4 : 3) + 3) * (20 + 8) + 10 + 6
+
+  Process {
+    running: true
+    command: ["sh", "-c", "hyprctl -j getoption plugin:hyprbars:bar_title_enabled; hyprctl -j getoption plugin:hyprbars:bar_app_icon"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var lines = text.split("\n")
+        for (var i = 0; i < lines.length; i++) {
+          var option
+          try { option = JSON.parse(lines[i]) } catch (e) { continue }
+          if (!option || option.bool === undefined) continue
+          if (option.option === "plugin:hyprbars:bar_title_enabled") root.barTitle = option.bool === true
+          else if (option.option === "plugin:hyprbars:bar_app_icon") root.barIcon = option.bool === true
+        }
+      }
+    }
+  }
 
   // Hyprland says nothing while a window is dragged or resized, so its place is
   // read a few times a second while a web app is in focus. The field is drawn
@@ -299,9 +322,11 @@ Item {
   readonly property bool shown: !!root.placed && ((root.settled && !root.held) || root.editing) && root.placed.width >= 420
 
   // The title as hyprbars draws it: monospace at 12, left-aligned past the
-  // bar's padding. The toolbar starts just right of it.
+  // bar's padding, after the app's icon (the bar's height less 12, so 18) when
+  // it shows one. The toolbar starts just right of them.
   readonly property int titlePadding: 10
   readonly property int titleGap: 16
+  readonly property int iconWidth: root.barIcon ? (root.barTitle ? 18 + 6 : 18) : 0
   TextMetrics {
     id: titleMetrics
     font.family: "monospace"
@@ -315,7 +340,8 @@ Item {
   readonly property var group: {
     if (!root.placed) return { x: 0, width: 0 }
     var right = root.placed.x + root.placed.width - root.buttonsWidth
-    var left = root.placed.x + root.titlePadding + Math.ceil(titleMetrics.advanceWidth) + root.titleGap
+    var title = root.barTitle ? Math.ceil(titleMetrics.advanceWidth) : 0
+    var left = root.placed.x + root.titlePadding + root.iconWidth + title + root.titleGap
     var room = right - left
     if (room >= root.minGroupWidth) return { x: left, width: Math.min(root.maxGroupWidth, room) }
     var width = Math.min(root.maxGroupWidth, Math.max(root.minGroupWidth, Math.round(root.placed.width * 0.4)))

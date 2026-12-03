@@ -7,9 +7,10 @@
 #   windows-like menu [add|remove]       rows under Appearance > Windows-like
 #   windows-like uninstall [--yes]       remove the plugin and everything it set up
 #
-# Settings live in ~/.config/omarchy/windows-like.json and are all on unless set
-# to false. The dock reads them as they change. The window settings (title-bar
-# and drag-snap) run in Hyprland, from a toggle this script writes to
+# Settings live in ~/.config/omarchy/windows-like.json and are on unless set to
+# false, except hover-focus, which is off until set to true (as on Windows). The
+# dock reads them as they change. The window settings (title-bar, drag-snap,
+# web-nav and hover-focus) run in Hyprland, from a toggle this script writes to
 # ~/.local/state/omarchy/toggles/hypr/windows-like.lua.
 
 set -euo pipefail
@@ -35,7 +36,11 @@ SETTING_ROWS=(
   "web-nav|webNav|Web Navigation|Back, forward and refresh on the titlebar of web apps and browsers, and the current address beside a web app's title; an address typed there opens in a new window"
   "title-bar|titleBar|Titlebar Snap|A floating window dropped under the top bar slides down so its titlebar can be grabbed"
   "drag-snap|dragSnap|Drag Snap|Drop a floating window on the top bar to maximize it, or on a side edge to fill that half, or a quarter near the corners"
+  "hover-focus|hoverFocus|Hover Focus|On a floating workspace, the window under the pointer becomes active without a click"
 )
+
+# Settings that stay off until turned on.
+DEFAULT_OFF=(hoverFocus)
 
 fail() {
   echo "windows-like: $*" >&2
@@ -43,7 +48,7 @@ fail() {
 }
 
 usage() {
-  sed -n '3,13p' "$SELF" | sed 's/^# \{0,1\}//'
+  sed -n '3,14p' "$SELF" | sed 's/^# \{0,1\}//'
   echo
   echo "Settings:"
   local row name key label about
@@ -74,7 +79,12 @@ settings_json() {
 }
 
 current() {
-  settings_json | jq -r --arg key "$1" 'if .[$key] == false then "off" else "on" end'
+  local fallback=on key
+  for key in "${DEFAULT_OFF[@]}"; do
+    [[ $key == "$1" ]] && fallback=off
+  done
+  settings_json | jq -r --arg key "$1" --arg fallback "$fallback" \
+    'if .[$key] == false then "off" elif .[$key] == true then "on" else $fallback end'
 }
 
 write_settings() {
@@ -124,6 +134,7 @@ if on then
     title_bar = $(lua_bool titleBar),
     drag_snap = $(lua_bool dragSnap),
     web_nav = $(lua_bool webNav),
+    hover_focus = $(lua_bool hoverFocus),
     plugin_dir = plugin,
   })
 end
@@ -214,7 +225,7 @@ cmd_setting() {
   echo "$name turned $value"
 
   case "$name" in
-    title-bar | drag-snap | web-nav) cmd_sync ;;
+    title-bar | drag-snap | web-nav | hover-focus) cmd_sync ;;
   esac
 }
 

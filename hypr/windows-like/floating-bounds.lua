@@ -5,7 +5,8 @@
 -- on Windows, one dropped with the pointer on the top bar, or in the top few
 -- pixels of a screen without one, maximizes, and one dropped with the pointer
 -- against the left or right edge of a screen fills that half of it, or that
--- quarter with the pointer in the top or bottom quarter of the edge. A window
+-- quarter with the pointer in the top or bottom tenth of the edge, or in the
+-- tenth at either end of the top bar or the bottom edge. A window
 -- maximized there makes room, moving to the other half.
 --
 -- Both start off here: hypr/windows-like/setup.lua loads this and switches
@@ -56,7 +57,33 @@ end
 -- tag, so the dock is asked to read its windows again.
 local SNAPPED_TAG = require("windows-like.floating-marks").snapped
 
+-- The zone each snapped window was put in, and on which screen, by address,
+-- so the windows snapped beside it can be laid out again together.
+local snap_zones = {}
+
+-- Where the window being dragged was snapped as the drag began, if it was:
+-- it loses the mark as it moves, but a window it lands on can swap into it.
+local drag_from = nil
+
+-- The window being dragged right now. It keeps its snapped mark until it is
+-- dropped, where the drop decides what becomes of it and of the windows
+-- snapped beside it, rather than losing it halfway.
+local dragging = nil
+
+-- Set further down: whether a window has a smallest size of its own, and the
+-- windows still snapped on a screen sharing it again once one has left.
+local min_size, share_again, learn_min_size
+
 local function set_snapped(window, on)
+  if not on then
+    local spot = snap_zones[window.address]
+    snap_zones[window.address] = nil
+    -- A window that kept its smallest size had squeezed the ones beside it.
+    local monitor = spot and spot.monitor or (window.monitor and window.monitor.id)
+    if monitor and min_size and min_size(window) then
+      share_again(monitor, window.address)
+    end
+  end
   hl.dispatch(hl.dsp.window.tag({ tag = (on and "+" or "-") .. SNAPPED_TAG, window = window }))
   hl.exec_cmd("omarchy-shell -q omarchy.dock refreshWindows")
 end
@@ -79,7 +106,9 @@ local function keep_tick()
   for _, window in ipairs(hl.get_windows({ tag = SNAPPED_TAG }) or {}) do
     local box = { x = window.at.x, y = window.at.y, width = window.size.x, height = window.size.y }
     local was = snapped_frames[window.address]
-    if was and (was.x ~= box.x or was.y ~= box.y or was.width ~= box.width or was.height ~= box.height) then
+    if window.address == dragging then
+      frames[window.address] = was or box
+    elseif was and (was.x ~= box.x or was.y ~= box.y or was.width ~= box.width or was.height ~= box.height) then
       set_snapped(window, false)
     else
       frames[window.address] = box
@@ -182,9 +211,10 @@ end
 -- window to that half.
 local SIDE_MARGIN = 12
 
--- The share of an edge, from its top and from its bottom, that snaps to a
--- quarter rather than a half.
-local CORNER_SHARE = 0.25
+-- The share of an edge, from each end, that snaps to a quarter: of a side
+-- edge rather than a half, of the top edge rather than maximizing, and of
+-- the bottom edge, which snaps nothing in between.
+local CORNER_SHARE = 0.10
 
 -- The snap zones against each side: the half, and its top and bottom quarters.
 local function side_of(zone)
@@ -194,23 +224,27 @@ end
 -- What a window fills in each snap zone, frame included, against its screen:
 -- all that the bars leave of it to maximize, its left or right half, or one
 -- of their quarters ("top-left", "bottom-right" and so on).
-local function snap_frame(monitor, zone)
+--
+-- `split` moves the lines between them: `x` is where the left zones end,
+-- and `y[side]` where the top quarter ends on that side, both measured from
+-- the top-left of what the bars leave. Without it they are halfway.
+local function snap_frame(monitor, zone, split)
   local _, _, width, height = logical_box(monitor)
   local reserved = monitor.reserved or {}
   local left, top = reserved.left or 0, reserved.top or 0
   local box = { x = left, y = top, width = width - left - (reserved.right or 0), height = height - top - (reserved.bottom or 0) }
   local side = side_of(zone)
+  local across = split and split.x or math.floor(box.width / 2)
   if side == "left" then
-    box.width = math.floor(box.width / 2)
+    box.width = across
   elseif side == "right" then
-    local half = math.floor(box.width / 2)
-    box.x, box.width = box.x + half, box.width - half
+    box.x, box.width = box.x + across, box.width - across
   end
+  local down = split and split.y and split.y[side] or math.floor(box.height / 2)
   if zone and zone:match("^top%-") then
-    box.height = math.floor(box.height / 2)
+    box.height = down
   elseif zone and zone:match("^bottom%-") then
-    local half = math.floor(box.height / 2)
-    box.y, box.height = box.y + half, box.height - half
+    box.y, box.height = box.y + down, box.height - down
   end
 
   return box
@@ -261,8 +295,8 @@ end
 
 -- Where a drop would land, as a zone and the screen it is on: "maximize" on
 -- the top bar of the screen the window belongs to, or "left" or "right"
--- against an edge, "top-left" and the like in the top or bottom quarter of
--- one (the corners of the top bar included); nil to keep the window's size. A
+-- against an edge, "top-left" and the like near the ends of a side edge, or
+-- of the top bar or bottom edge (see CORNER_SHARE); nil to keep the window's size. A
 -- window dropped only partly under the bar, with the pointer below it, keeps
 -- its size.
 --
@@ -280,8 +314,14 @@ local function snap_target(window, cursor, home)
 
   local side = side_at(monitor, cursor)
   if not side then
+    local mx, my, width, height = logical_box(monitor)
+    local along = (cursor.x - mx) / width
+    local corner = along < CORNER_SHARE and "left" or along >= 1 - CORNER_SHARE and "right" or nil
     if cursor.y < math.max(top_edge(monitor), monitor.y + 8) and window.monitor and monitor.id == window.monitor.id then
-      return "maximize", monitor
+      return corner and "top-" .. corner or "maximize", monitor
+    end
+    if corner and cursor.y >= my + height - SIDE_MARGIN then
+      return "bottom-" .. corner, monitor
     end
     return nil
   end
@@ -311,10 +351,141 @@ local function home_at(cursor)
   return monitor.id
 end
 
--- Puts a window's frame in a snap zone's box, titlebar and border inside it,
--- marks it snapped, and answers the window's own box there.
-local function fill_zone(window, monitor, zone)
-  local frame = snap_frame(monitor, zone)
+-- The smallest size an X11 app (through XWayland) says it can draw at, by
+-- address. Hyprland neither reports nor enforces it, so an app such as Spotify
+-- (800 by 600) given less draws at its minimum anyway and is cut off. Read
+-- from the app's WM_NORMAL_HINTS once per window, false when it names none.
+local min_sizes = {}
+
+-- The smallest size Hyprland has been seen to hold a window at, by address.
+-- Since Hyprland 0.57 a Wayland app's own minimum is enforced, the window
+-- growing about its centre past the edges of a zone too small for it, but
+-- Hyprland's Lua has no field for it, so it is learnt from a snap that did not
+-- fit (see fill_zone).
+local learned_sizes = {}
+
+local function larger(a, b)
+  if not a then return b end
+  if not b then return a end
+  return { width = math.max(a.width, b.width), height = math.max(a.height, b.height) }
+end
+
+local function x11_min_size(window)
+  if not (window.xwayland and window.pid) then
+    return nil
+  end
+
+  local known = min_sizes[window.address]
+  if known ~= nil then
+    return known or nil
+  end
+
+  local found = false
+  local command = "command -v xprop >/dev/null || exit 0; "
+    .. "for id in $(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*'); do "
+    .. "xprop -id \"$id\" _NET_WM_PID WM_NORMAL_HINTS 2>/dev/null | awk -v pid=" .. math.floor(window.pid) .. " "
+    .. "'/^_NET_WM_PID/ { mine = ($3 == pid) } mine && /minimum size:/ { print $(NF-2), $NF; exit }'; "
+    .. "done"
+  local output = io.popen and io.popen(command)
+  if output then
+    local width, height = (output:read("*a") or ""):match("(%d+) (%d+)")
+    output:close()
+    if width then
+      -- X11 apps count physical pixels when XWayland is not scaled.
+      local scale = 1
+      if hl.get_config("xwayland.force_zero_scaling") and window.monitor and (window.monitor.scale or 0) > 0 then
+        scale = window.monitor.scale
+      end
+      found = { width = math.ceil(tonumber(width) / scale), height = math.ceil(tonumber(height) / scale) }
+    end
+  end
+
+  min_sizes[window.address] = found
+  return found or nil
+end
+
+min_size = function(window)
+  return larger(x11_min_size(window), learned_sizes[window.address])
+end
+
+hl.on("window.close", function(window)
+  if not window then
+    return
+  end
+
+  local spot = snap_zones[window.address]
+  local squeezed = min_sizes[window.address] or learned_sizes[window.address]
+  min_sizes[window.address] = nil
+  learned_sizes[window.address] = nil
+  snap_zones[window.address] = nil
+  if spot and squeezed and share_again then
+    share_again(spot.monitor, window.address)
+  end
+end)
+
+-- The frame a window gets in a snap zone, titlebar and border included,
+-- against its screen. As on Windows, a window that cannot shrink to the zone
+-- keeps its smallest size, against the edge it was snapped to, and reaches
+-- over the zone beside it.
+local function zone_frame(window, monitor, zone, split)
+  local frame = snap_frame(monitor, zone, split)
+  local least = min_size(window)
+  if not least then
+    return frame
+  end
+
+  local border = hl.get_config("general.border_size") or 0
+  local width = least.width + 2 * border
+  if width > frame.width then
+    if side_of(zone) == "right" then
+      frame.x = frame.x + frame.width - width
+    end
+    frame.width = width
+  end
+  local height = least.height + titlebar_height(window) + 2 * border
+  if height > frame.height then
+    if zone and zone:match("^bottom%-") then
+      frame.y = frame.y + frame.height - height
+    end
+    frame.height = height
+  end
+
+  return frame
+end
+
+-- A window Hyprland would not shrink to its box comes out larger a moment
+-- later, grown about its centre and so over the screen's edge or the top bar.
+-- That size is then its smallest, and the windows snapped on the screen are
+-- laid out again around it, against the edge it was snapped to. Done only
+-- when the size learnt grows, so it settles.
+local LEARN_AFTER = 150
+
+learn_min_size = function(window, monitor, zone, box)
+  local address = window.address
+  hl.timer(function()
+    local now = hl.get_window("address:" .. address)
+    local spot = snap_zones[address]
+    if not (now and spot and spot.zone == zone and spot.monitor == monitor.id) then
+      return
+    end
+    if now.size.x <= box.width + 1 and now.size.y <= box.height + 1 then
+      return
+    end
+
+    local was = learned_sizes[address]
+    local seen = larger(was, { width = math.max(now.size.x, box.width), height = math.max(now.size.y, box.height) })
+    if was and seen.width == was.width and seen.height == was.height then
+      return
+    end
+    learned_sizes[address] = seen
+    share_again(monitor.id)
+  end, { timeout = LEARN_AFTER, type = "oneshot" })
+end
+
+-- Puts a window's frame in its box in a snap zone (zone_frame), titlebar and
+-- border inside it, marks it snapped, and answers the window's own box there.
+local function fill_zone(window, monitor, zone, split)
+  local frame = zone_frame(window, monitor, zone, split)
   local border = hl.get_config("general.border_size") or 0
   local bar = titlebar_height(window)
   local box = {
@@ -328,8 +499,180 @@ local function fill_zone(window, monitor, zone)
   if not tagged(window, SNAPPED_TAG) then
     set_snapped(window, true)
   end
+  snap_zones[window.address] = { zone = zone, monitor = monitor.id }
   keep_snapped(window)
+  learn_min_size(window, monitor, zone, box)
   return box
+end
+
+-- A reload forgets the zones while windows keep the snapped mark, so for one
+-- without a zone it is read back from where the window sits on the screen.
+local function zone_of(window, monitor)
+  local spot = snap_zones[window.address]
+  if spot then
+    return spot.monitor == monitor.id and spot.zone or nil
+  end
+  if not (window.monitor and window.monitor.id == monitor.id) then
+    return nil
+  end
+
+  local area = snap_frame(monitor, nil)
+  local middle_x = window.at.x + window.size.x / 2 - monitor.x - area.x
+  local side = middle_x < area.width / 2 and "left" or "right"
+  if window.size.y >= area.height * 0.75 then
+    return side
+  end
+  local middle_y = window.at.y + window.size.y / 2 - monitor.y - area.y
+  return (middle_y < area.height / 2 and "top-" or "bottom-") .. side
+end
+
+-- Whether two snap zones cover any of the same part of the screen: on the same
+-- side, unless they are its top and bottom quarters.
+local function zones_overlap(a, b)
+  if side_of(a) ~= side_of(b) then
+    return false
+  end
+  local a_row, b_row = a:match("^(%a+)%-"), b:match("^(%a+)%-")
+  return not (a_row and b_row and a_row ~= b_row)
+end
+
+-- The same zone on the other side of the screen.
+local function mirrored(zone)
+  local side = side_of(zone)
+  return (zone:gsub(side .. "$", side == "left" and "right" or "left"))
+end
+
+-- Where a snapped window in the way of a new snap can go, best first: a half
+-- that a quarter lands on keeps the other quarter of its side; then the zone
+-- the dragged window came from, so the two swap; then the same zone across
+-- the screen.
+local function out_of_the_way(zone, leader_zone, leader_from)
+  local places = {}
+  local side = side_of(zone)
+  local leader_row = leader_zone:match("^(%a+)%-")
+  if not zone:match("^%a+%-") and leader_row and side_of(leader_zone) == side then
+    table.insert(places, (leader_row == "top" and "bottom-" or "top-") .. side)
+  end
+  if leader_from and leader_from ~= zone then
+    table.insert(places, leader_from)
+  end
+  table.insert(places, mirrored(zone))
+  return places
+end
+
+-- The windows snapped on a screen's workspace share it, as on Windows: one
+-- that cannot shrink to its half or quarter keeps its smallest size, and the
+-- line beside it moves over so the windows snapped next to it fill what is
+-- left rather than sitting under it. Where two such windows cannot both fit,
+-- the one snapped last, the leader (going to `leader_zone`), keeps its size.
+-- A window already in the leader's way moves out of it (out_of_the_way),
+-- when nothing else is snapped where it goes.
+--
+-- Answers the windows in the order they are laid out, and where the lines
+-- between the zones fall (see snap_frame). `skip` is one that has just left.
+local function plan_shares(monitor, leader, leader_zone, skip)
+  local workspace = monitor.active_workspace
+  local snapped = {}
+  for _, window in ipairs(workspace and hl.get_workspace_windows(tostring(workspace.id)) or {}) do
+    local other = window.address ~= skip and not (leader and window.address == leader.address)
+    local zone = other and tagged(window, SNAPPED_TAG) and zone_of(window, monitor)
+    if zone then
+      table.insert(snapped, { window = window, zone = zone })
+    end
+  end
+  if leader and side_of(leader_zone) then
+    -- Where the drag began, as by the drop the window is already recorded
+    -- in the zone it is landing in.
+    local from = snap_zones[leader.address]
+    if drag_from and drag_from.address == leader.address then
+      from = drag_from.spot
+    end
+    from = from and from.monitor == monitor.id and from.zone or nil
+    local taken = {}
+    for _, entry in ipairs(snapped) do
+      taken[entry.zone] = true
+    end
+    for _, entry in ipairs(snapped) do
+      if zones_overlap(entry.zone, leader_zone) then
+        for _, place in ipairs(out_of_the_way(entry.zone, leader_zone, from)) do
+          local free = not zones_overlap(place, leader_zone)
+          for zone in pairs(taken) do
+            if zone ~= entry.zone and zones_overlap(zone, place) then
+              free = false
+            end
+          end
+          if free then
+            taken[entry.zone], taken[place] = nil, true
+            entry.zone = place
+            break
+          end
+        end
+      end
+    end
+  end
+
+  -- Last, so its size is the one kept.
+  if leader then
+    table.insert(snapped, { window = leader, zone = leader_zone })
+  end
+
+  local area = snap_frame(monitor, nil)
+  local border = hl.get_config("general.border_size") or 0
+  local split = { x = math.floor(area.width / 2), y = {} }
+  for _, side in ipairs({ "left", "right" }) do
+    split.y[side] = math.floor(area.height / 2)
+  end
+
+  -- The frame each window needs, titlebar and border included.
+  for _, entry in ipairs(snapped) do
+    local least = min_size(entry.window)
+    local side = side_of(entry.zone)
+    if least and side then
+      local width = least.width + 2 * border
+      if side == "left" and width > split.x then
+        split.x = width
+      elseif side == "right" and width > area.width - split.x then
+        split.x = area.width - width
+      end
+
+      local height = least.height + titlebar_height(entry.window) + 2 * border
+      if entry.zone:match("^top%-") and height > split.y[side] then
+        split.y[side] = height
+      elseif entry.zone:match("^bottom%-") and height > area.height - split.y[side] then
+        split.y[side] = area.height - height
+      end
+    end
+  end
+  split.x = math.max(0, math.min(area.width, split.x))
+  for side, down in pairs(split.y) do
+    split.y[side] = math.max(0, math.min(area.height, down))
+  end
+
+  return snapped, split
+end
+
+-- Lays the windows snapped on a screen out together (plan_shares), and
+-- answers the leader's box. Without a leader, they are only laid out again.
+local function share_screen(monitor, leader, skip)
+  local spot = leader and snap_zones[leader.address]
+  local snapped, split = plan_shares(monitor, leader, spot and spot.zone, skip)
+  local box = nil
+  for _, entry in ipairs(snapped) do
+    box = fill_zone(entry.window, monitor, entry.zone, split)
+  end
+  return box
+end
+
+-- Once Hyprland is done with the window that left: dropped somewhere else,
+-- it may be snapped again by then, and is laid out with the rest.
+share_again = function(monitor_id, skip)
+  hl.timer(function()
+    for _, monitor in ipairs(hl.get_monitors()) do
+      if monitor.id == monitor_id then
+        share_screen(monitor, nil, not snap_zones[skip] and skip or nil)
+      end
+    end
+  end, { timeout = 1, type = "oneshot" })
 end
 
 -- As on Windows, a window snapped beside one that fills the screen, maximized
@@ -371,7 +714,8 @@ local function snap_to_half(window, monitor, zone)
   end
 
   make_room(window, monitor, zone)
-  snapped_box = fill_zone(window, monitor, zone)
+  snap_zones[window.address] = { zone = zone, monitor = monitor.id }
+  snapped_box = share_screen(monitor, window)
   -- Kept above the window that made room.
   hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = window }))
   return snapped_box.y
@@ -402,6 +746,23 @@ end
 local function pointer_on(window, cursor)
   return cursor.x >= window.at.x and cursor.x <= window.at.x + window.size.x
     and cursor.y >= frame_top(window) and cursor.y <= window.at.y + window.size.y
+end
+
+-- Omarchy's titlebars (0.7 and on) end a titlebar drag by pushing a window
+-- whose titlebar went under the top bar back down to just below it, before
+-- the drop is checked here. The pointer is then on the top bar above the
+-- window rather than on it, which still counts as dropped on the window.
+local function pointer_on_dropped(window, cursor)
+  if pointer_on(window, cursor) then
+    return true
+  end
+
+  local monitor = monitor_at(cursor.x, cursor.y)
+  local top = frame_top(window)
+  return monitor ~= nil
+    and cursor.x >= window.at.x and cursor.x <= window.at.x + window.size.x
+    and cursor.y < top and cursor.y >= monitor.y
+    and math.abs(top - top_edge(monitor)) <= 1
 end
 
 -- While a window is dragged with the pointer on the top bar, the shell shows
@@ -441,14 +802,71 @@ local function frame_box(window, monitor)
   }
 end
 
+-- The windows already snapped on the screen that moved over while the
+-- preview showed a drop beside them, with the box each had before, by
+-- address. They go back unless the drop happens.
+local made_room = {}
+
+local function move_window(window, box)
+  hl.dispatch(hl.dsp.window.resize({ x = math.floor(box.width), y = math.floor(box.height), relative = false, window = window }))
+  hl.dispatch(hl.dsp.window.move({ x = math.floor(box.x), y = math.floor(box.y), relative = false, window = window }))
+  -- Moved by the plugin, so it keeps its snapped mark.
+  keep_snapped(window)
+end
+
+local function give_back_room()
+  for address, box in pairs(made_room) do
+    local window = hl.get_window("address:" .. address)
+    if window then
+      move_window(window, box)
+    end
+  end
+  made_room = {}
+end
+
+-- Shows what a drop there would really do: the box the window gets beside the
+-- windows already snapped on that screen, at its smallest size when it cannot
+-- shrink to the zone, with those windows moving over to their own boxes as
+-- they will once it lands.
 local function show_preview(window, monitor, zone)
+  give_back_room()
   preview_zone, preview_monitor = zone, monitor.id
+
+  local to = snap_frame(monitor, zone)
+  if side_of(zone) then
+    local snapped, split = plan_shares(monitor, window, zone)
+    to = zone_frame(window, monitor, zone, split)
+    local border = hl.get_config("general.border_size") or 0
+    for _, entry in ipairs(snapped) do
+      local other = entry.window
+      if other.address ~= window.address then
+        local frame = zone_frame(other, monitor, entry.zone, split)
+        local bar = titlebar_height(other)
+        local box = {
+          x = math.floor(monitor.x + frame.x + border),
+          y = math.floor(monitor.y + frame.y + bar + border),
+          width = math.floor(frame.width - 2 * border),
+          height = math.floor(frame.height - bar - 2 * border),
+        }
+        if box.x ~= other.at.x or box.y ~= other.at.y or box.width ~= other.size.x or box.height ~= other.size.y then
+          made_room[other.address] = { x = other.at.x, y = other.at.y, width = other.size.x, height = other.size.y }
+          move_window(other, box)
+        end
+      end
+    end
+  end
+
   local payload = string.format('{"monitor":"%s","from":%s,"to":%s}',
-    tostring(monitor.name), box_json(frame_box(window, monitor)), box_json(snap_frame(monitor, zone)))
+    tostring(monitor.name), box_json(frame_box(window, monitor)), box_json(to))
   hl.exec_cmd(SNAP_PREVIEW .. "show '" .. payload .. "'")
 end
 
-local function hide_preview()
+-- `keep` leaves the windows that moved over where they are, for a drop that
+-- is about to land in the zone shown.
+local function hide_preview(keep)
+  if not keep then
+    give_back_room()
+  end
   if preview_zone then
     preview_zone, preview_monitor = nil, nil
     hl.exec_cmd(SNAP_PREVIEW .. "hide")
@@ -464,13 +882,14 @@ local function watch_tick(generation)
   local cursor = hl.get_cursor_pos()
   if not (M.drop_maximize and watch and managed(window) and window.address == watch.address and cursor) then
     hide_preview()
-    watch = nil
+    watch, dragging = nil, nil
     return
   end
 
   watch.home = home_at(cursor) or watch.home
   if window.at.x ~= watch.x or window.at.y ~= watch.y then
     watch.x, watch.y, watch.idle, watch.dragged = window.at.x, window.at.y, 0, true
+    dragging = watch.address
   else
     watch.idle = watch.idle + 1
   end
@@ -488,7 +907,7 @@ local function watch_tick(generation)
   local every = WATCH_EVERY
   if not wanted and watch.idle >= WATCH_IDLE_TICKS then
     if watch.idle >= WATCH_IDLE_TICKS + WATCH_PAUSED_TICKS or not pointer_on(window, cursor) then
-      watch = nil
+      watch, dragging = nil, nil
       return
     end
     every = WATCH_PAUSED_EVERY
@@ -503,6 +922,7 @@ end
 -- down on it; either starts the watch over, which also ends any before it.
 local function start_watch()
   watch_generation = watch_generation + 1
+  dragging = nil
   local window = hl.get_active_window()
   if not (M.drop_maximize and managed(window)) then
     hide_preview()
@@ -511,6 +931,7 @@ local function start_watch()
   end
 
   local cursor = hl.get_cursor_pos()
+  drag_from = { address = window.address, spot = snap_zones[window.address] }
   watch = { address = window.address, x = window.at.x, y = window.at.y, idle = 0, dragged = false,
     home = cursor and home_at(cursor) or (window.monitor and window.monitor.id) }
   local generation = watch_generation
@@ -546,17 +967,24 @@ local function check()
     set_snapped(window, false)
   end
   local cursor = hl.get_cursor_pos()
-  if not moved or resized or not cursor or not pointer_on(window, cursor) then
+  if not moved or resized or not cursor or not pointer_on_dropped(window, cursor) then
     return
   end
 
   -- Dropped: whatever the preview showed has happened now, or will not.
-  hide_preview()
+  hide_preview(true)
 
   -- Remember where the window was put, so the next check does not take the
   -- correction itself for another drop.
   snapped_box = nil
   local y = settle(window, cursor, watch and watch.address == window.address and watch.home or nil)
+  -- Snapped, the windows beside it are where the snap lays them out;
+  -- otherwise they go back to the boxes they had.
+  if snapped_box then
+    made_room = {}
+  else
+    give_back_room()
+  end
   if snapped_box then
     last.x, last.y, last.width, last.height = snapped_box.x, snapped_box.y, snapped_box.width, snapped_box.height
   elseif y then
